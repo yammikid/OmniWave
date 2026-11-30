@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -42,6 +43,8 @@ public partial class PlayerWindow : Window
     private readonly MediaControllerService _controller;
     private readonly LibraryService _library;
     private readonly SettingsService _settings;
+    private readonly MediaNetworkRoute _youtubeNetworkRoute;
+    private readonly string? _youtubeRouteAtStartup;
     private readonly DownloadService _downloads;
     private readonly YandexMusicProvider _yandex;
     private readonly VkMusicProvider _vk;
@@ -53,7 +56,6 @@ public partial class PlayerWindow : Window
     private readonly Action _trayStateSyncAction;
     private readonly uint _restoreMsgId;
 
-    private readonly Dictionary<string, TrackItem> _trackIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _posSaveTimer;
     private readonly DispatcherTimer _telemetryTimer;
     private readonly DispatcherTimer _suspendTimer;
@@ -61,22 +63,17 @@ public partial class PlayerWindow : Window
     private readonly DispatcherTimer _edgeHoverTimer;
     private readonly DispatcherTimer _clipboardWatchTimer;
     private readonly AppTelemetryService _telemetry = new();
-    private readonly VoiceModelManager _voiceModels = new();
-    private readonly VoiceFeedbackService _voiceFeedback;
 
     private HwndSource? _hwndSource;
     private VkAuthWindow? _activeAuthWindow;
-    private VoiceAssistantService _voiceAssistant = null!;
-    private DispatcherTimer? _sleepTimer;
-    private DateTime _sleepTimerEndsUtc;
-    private int _sleepTimerMinutes;
     private CancellationTokenSource? _searchCts;
     private CancellationTokenSource? _authFlowCts;
-    private CancellationTokenSource? _voiceCts;
     private List<SearchTrackGroup> _currentSearchGroups = new();
     private List<TrackItem> _rawSearchTracks = new();
     private List<TrackItem> _currentResults = new();
     private List<TrackItem> _favorites = new();
+    private List<UserPlaylist> _playlists = new();
+    private bool _libraryDirty = true;
 
     private string _lastQuery = "";
     private string _activeSearchFilter = "all";
@@ -88,6 +85,7 @@ public partial class PlayerWindow : Window
     private bool _isUiSuspended;
     private bool _isWebViewSuspended;
     private bool _isExportingToYandex;
+    private bool _isImportingAudio;
     private string? _lastExternalVisualKey;
     private TrackItem? _externalActiveTrack;
     private long _currentMs;
@@ -117,10 +115,9 @@ public partial class PlayerWindow : Window
     private bool _vkClearedSession;
     private bool _youtubeClearedSession;
     private bool _systemCheckInitialized;
+    private bool _initialLibrarySyncStarted;
+    private bool _youtubeCheckBusy;
     private int _telemetryBusy;
-    private bool _isVoiceListening;
-    private string _lastAliceQuery = "";
-    private string _lastAliceReply = "";
     private int _fastExitPrepared;
     private int _bgDisposed;
     private readonly TaskCompletionSource _webViewDisposeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -138,6 +135,7 @@ public partial class PlayerWindow : Window
         YandexMusicProvider yandex,
         VkMusicProvider vk,
         SpotifyMusicProvider spotify,
+        MediaNetworkRoute youtubeNetworkRoute,
         Action openSettingsAction,
         Action openAccountsAction,
         Func<Task<string>> syncAccountsAction,
@@ -151,6 +149,8 @@ public partial class PlayerWindow : Window
         _controller = controller;
         _library = library;
         _settings = settings;
+        _youtubeNetworkRoute = youtubeNetworkRoute;
+        _youtubeRouteAtStartup = settings.Current.YouTubeRouteAddress ?? settings.Current.MediaProxyAddress;
         _downloads = downloads;
         _yandex = yandex;
         _vk = vk;
@@ -185,24 +185,6 @@ public partial class PlayerWindow : Window
         _clipboardWatchTimer.Tick += async (_, _) => await OnClipboardWatchTickAsync();
 
         RestoreSavedGeometry();
-        _ = Task.Run(() => _voiceModels.CleanupObsoleteVoiceModels());
-        _voiceFeedback = new VoiceFeedbackService(_voiceModels)
-        {
-            VolumePercent = _settings.Current.VoiceAssistantVolume
-        };
-        _voiceAssistant = new VoiceAssistantService(_voiceModels, _voiceFeedback, ExecuteAliceCommandAsync);
-        _voiceAssistant.DuckingRequested += ducked => _player.SetDucking(ducked);
-        _voiceAssistant.StatusChanged += status => Dispatcher.BeginInvoke(() => PostVoiceStateUpdate(status));
-        _voiceAssistant.AudioLevelChanged += (lvl, live) => Dispatcher.BeginInvoke(() =>
-        {
-            if (!_isUiSuspended && _webViewReady)
-                PostToWeb("voiceLevel", new { audioLevel = Math.Round(lvl, 3), liveTranscript = live });
-        });
-        _voiceAssistant.ApplySettings(_settings.Current);
-
-        _sleepTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        _sleepTimer.Tick += async (_, _) => await OnSleepTimerTickAsync();
-
         PreviewKeyDown += PlayerWindow_PreviewKeyDown;
         Activated += PlayerWindow_Activated;
         Loaded += async (_, _) => await InitWebViewAsync();
@@ -267,24 +249,19 @@ public partial class PlayerWindow : Window
 
     private void OnLibraryChanged() => Dispatcher.BeginInvoke(() =>
     {
-        if (!_isUiSuspended) PushLibraryUpdate();
+        _libraryDirty = true;
+        if (_webViewReady && !_isUiSuspended) PushLibraryUpdate();
     });
 
-    private void OnDownloadCompleted(TrackItem _) => Dispatcher.BeginInvoke(() =>
-    {
-        if (!_isUiSuspended) SyncAllDownloadedStates();
-    });
+    private void OnDownloadCompleted(TrackItem _) => OnLibraryChanged();
 
     private void OnSettingsChanged(AppSettings _) => Dispatcher.BeginInvoke(() =>
     {
         ApplyWindowSettingsFromConfig();
-        _voiceAssistant?.ApplySettings(_settings.Current);
         if (!_isUiSuspended)
         {
             PushAccountsUpdate();
             PushWindowSettingsUpdate();
-            PushAliceStateUpdate();
-            PushVoiceStateUpdate();
         }
     });
 
@@ -386,7 +363,6 @@ public partial class PlayerWindow : Window
         _edgeAnimTimer.Stop();
         _edgeHoverTimer.Stop();
         _clipboardWatchTimer.Stop();
-        _sleepTimer?.Stop();
         Activated -= PlayerWindow_Activated;
 
         _player.PositionChanged -= OnPositionChanged;
@@ -405,7 +381,6 @@ public partial class PlayerWindow : Window
         _hwndSource = null;
 
         try { _authFlowCts?.Cancel(); _authFlowCts?.Dispose(); _authFlowCts = null; } catch { }
-        try { _voiceCts?.Cancel(); _voiceCts?.Dispose(); _voiceCts = null; } catch { }
         try { _searchCts?.Cancel(); _searchCts?.Dispose(); _searchCts = null; } catch { }
         try { _activeAuthWindow?.Close(); _activeAuthWindow = null; } catch { }
 
@@ -425,8 +400,6 @@ public partial class PlayerWindow : Window
         if (Interlocked.Exchange(ref _bgDisposed, 1) != 0)
             return;
 
-        try { _voiceAssistant?.Dispose(); } catch { }
-        try { _voiceFeedback.Dispose(); } catch { }
         try { _telemetry.Dispose(); } catch { }
     }
 
@@ -1387,16 +1360,26 @@ public partial class PlayerWindow : Window
         PostToWeb("status", new { message = "Войдите в аккаунт Google / YouTube в отдельном окне..." });
 
         BrowserAuthResult res;
+        _isAuthBusy = true;
         try
         {
+            using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await _youtubeNetworkRoute.EnsureReadyAsync(startup.Token);
             res = await VkAuthWindow.ShowAuthAsync(
                 this,
                 BrowserAuthMode.YouTube,
                 clearSession: _youtubeClearedSession,
-                onCreated: w => _activeAuthWindow = w);
+                onCreated: w => _activeAuthWindow = w,
+                proxyAddress: _youtubeNetworkRoute.ProxyAddress);
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException)
+        {
+            PostToWeb("status", new { message = ex is OperationCanceledException ? "Не удалось открыть маршрут YouTube вовремя." : ex.Message });
+            return;
         }
         finally
         {
+            _isAuthBusy = false;
             _activeAuthWindow = null;
         }
 
@@ -1603,9 +1586,7 @@ public partial class PlayerWindow : Window
             if (_isUiSuspended)
             {
                 _isWebViewSuspended = ok;
-                _voiceAssistant?.ReleaseIdleMemory();
                 _controller.TrimCaches();
-                WindowBlurHelper.TrimWorkingSet();
             }
             else if (ok)
             {
@@ -1636,16 +1617,7 @@ public partial class PlayerWindow : Window
             };
 
             await PlayerWebView.EnsureCoreWebView2Async();
-            try
-            {
-                var core = PlayerWebView.CoreWebView2;
-                var memProp = core.GetType().GetProperty("MemoryUsageTargetLevel");
-                if (memProp != null)
-                    memProp.SetValue(core, Enum.Parse(memProp.PropertyType, "Low"));
-            }
-            catch { }
             _telemetry.SetWebViewBrowserProcessId(PlayerWebView.CoreWebView2.BrowserProcessId);
-            _ = Task.Delay(5000).ContinueWith(_ => WindowBlurHelper.TrimWorkingSet(), TaskScheduler.Default);
             PlayerWebView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(255, 17, 18, 22);
             ApplyWebViewZoom();
             PlayerWebView.NavigationCompleted += (_, _) => ApplyWebViewZoom();
@@ -1809,6 +1781,12 @@ public partial class PlayerWindow : Window
 
             case "ui.tabChanged":
                 _activeTab = ReadStr(root, "tab") ?? "search";
+                if (_activeTab == "favorites" && !_initialLibrarySyncStarted &&
+                    (_yandex.IsAuthenticated || _vk.IsAuthenticated || _spotify.IsAuthenticated))
+                {
+                    _initialLibrarySyncStarted = true;
+                    _ = Task.Run(_syncAccountsAction);
+                }
                 if (_activeTab == "settings" && !_isUiSuspended && !_isCompactMode)
                 {
                     PushTelemetrySample();
@@ -2002,6 +1980,10 @@ public partial class PlayerWindow : Window
                 break;
             }
 
+            case "playlists.importAudio":
+                await ImportAudioFilesAsync();
+                break;
+
             case "playlists.delete":
             {
                 var id = ReadStr(root, "id");
@@ -2039,6 +2021,7 @@ public partial class PlayerWindow : Window
 
             case "playlists.sync":
             {
+                _initialLibrarySyncStarted = true;
                 PostToWeb("status", new { message = "Синхронизация плейлистов из аккаунтов..." });
                 var statusMsg = await _syncAccountsAction();
                 PostToWeb("status", new { message = statusMsg });
@@ -2048,7 +2031,7 @@ public partial class PlayerWindow : Window
             case "playlists.play":
             {
                 var id = ReadStr(root, "id");
-                var pl = _library.GetPlaylists().FirstOrDefault(p => p.Id == id);
+                var pl = _playlists.Find(p => p.Id == id);
                 if (pl != null && pl.Tracks.Count > 0)
                     await _player.PlayFromQueueAsync(pl.Tracks, 0);
                 break;
@@ -2239,6 +2222,38 @@ public partial class PlayerWindow : Window
                 }
                 break;
 
+            case "settings.setYouTubeRoute":
+            {
+                if (!MediaNetworkRoute.TryNormalizeYouTubeRoute(ReadStr(root, "address"), out var route))
+                {
+                    PostToWeb("youtubeCheck", new { busy = false, ok = false, text = "Введите адрес ssh://пользователь@хост:порт или адрес прокси." });
+                    break;
+                }
+                _settings.Update(s => s.YouTubeRouteAddress = route, notify: false);
+                PushWindowSettingsUpdate();
+                PostToWeb("youtubeCheck", new { busy = false, ok = true, text = "Маршрут сохранён. Для применения перезапустите OmniWave." });
+                break;
+            }
+
+            case "settings.checkYouTubeRoute":
+                await CheckYouTubeRouteForWebAsync();
+                break;
+
+            case "settings.setMediaProxy":
+            {
+                var address = ReadStr(root, "address");
+                if (!MediaNetworkRoute.TryNormalizeProxyAddress(address, out var normalized))
+                {
+                    PostToWeb("status", new { message = "Укажите адрес прокси в формате http://хост:порт, https://хост:порт или socks5://хост:порт, без логина и пароля." });
+                    break;
+                }
+
+                _settings.Update(s => s.MediaProxyAddress = normalized, notify: false);
+                PushWindowSettingsUpdate();
+                PostToWeb("status", new { message = "Настройка прокси сохранена. Перезапустите OmniWave для применения." });
+                break;
+            }
+
             case "settings.setDownloadFolder":
             {
                 var path = ReadStr(root, "path")?.Trim() ?? "";
@@ -2355,65 +2370,6 @@ public partial class PlayerWindow : Window
             case "auth.importYoutubeCookies":
                 ImportYoutubeCookiesFromWeb();
                 break;
-
-            case "alice.runCommand":
-            {
-                var cmd = ReadStr(root, "command") ?? "";
-                await ExecuteAliceCommandAsync(cmd);
-                break;
-            }
-
-            case "alice.startVoice":
-                await StartVoiceListeningAsync();
-                break;
-
-            case "alice.stopVoice":
-                StopVoiceListening();
-                break;
-
-            case "voice.toggle":
-                await StartVoiceListeningAsync();
-                break;
-
-            case "voice.cancel":
-                _voiceAssistant?.CancelActiveListening();
-                break;
-
-            case "voice.installModels":
-            {
-                var mode = ReadStr(root, "mode") ?? "hybrid";
-                _ = InstallVoiceModelsForWebAsync(mode);
-                break;
-            }
-
-            case "voice.cancelInstall":
-                _voiceModels.CancelDownload();
-                break;
-
-            case "voice.deleteModels":
-                if (_voiceAssistant != null)
-                {
-                    await _voiceAssistant.DeleteModelsAsync();
-                    PushVoiceStateUpdate();
-                    PostToWeb("status", new { message = "Голосовые модели удалены" });
-                }
-                break;
-
-            case "voice.saveSettings":
-                SaveVoiceSettingsFromWeb(root);
-                break;
-
-            case "voice.setVolume":
-            {
-                int vol = Math.Clamp(ReadInt(root, "volume", _settings.Current.VoiceAssistantVolume), 0, 100);
-                _settings.Update(s => s.VoiceAssistantVolume = vol, notify: false);
-                _voiceFeedback.VolumePercent = vol;
-                break;
-            }
-
-            case "voice.testTts":
-                _ = TestVoiceTtsAsync();
-                break;
         }
     }
 
@@ -2434,8 +2390,52 @@ public partial class PlayerWindow : Window
             chromaIntensity = s.ChromaIntensity,
             windowScale = s.WindowScalePercent,
             zeroBlurMode = s.ZeroBlurMode,
-            downloadFolder = s.DownloadFolder
+            downloadFolder = s.DownloadFolder,
+            mediaProxyAddress = s.MediaProxyAddress,
+            youtubeRouteAddress = s.YouTubeRouteAddress
         };
+    }
+
+    private async Task CheckYouTubeRouteForWebAsync()
+    {
+        if (_youtubeCheckBusy) return;
+        if (!string.Equals(_settings.Current.YouTubeRouteAddress ?? _settings.Current.MediaProxyAddress,
+                _youtubeRouteAtStartup, StringComparison.Ordinal))
+        {
+            PostToWeb("youtubeCheck", new { busy = false, ok = false, text = "Перезапустите OmniWave, чтобы проверить сохранённый маршрут." });
+            return;
+        }
+
+        _youtubeCheckBusy = true;
+        PostToWeb("youtubeCheck", new { busy = true, ok = false, text = "Проверяем, отдаёт ли YouTube аудио..." });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(32));
+        try
+        {
+            var provider = _providers.OfType<YouTubeFastProvider>().First();
+            var result = await provider.ResolveStreamUrlAsync(new TrackItem
+            {
+                Id = "aqz-KE-bpKQ",
+                PageUrl = "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                BrandKey = provider.BrandKey,
+                Source = provider.Name
+            }, timeout.Token);
+            bool ok = !string.IsNullOrEmpty(result);
+            string text = ok ? "Медиасервер YouTube отдал аудио через этот маршрут."
+                : provider.LastResolveError ?? "Через этот маршрут аудио YouTube недоступно.";
+            PostToWeb("youtubeCheck", new { busy = false, ok, text });
+        }
+        catch (OperationCanceledException)
+        {
+            PostToWeb("youtubeCheck", new { busy = false, ok = false, text = "Превышено время проверки YouTube." });
+        }
+        catch (Exception)
+        {
+            PostToWeb("youtubeCheck", new { busy = false, ok = false, text = "Не удалось проверить маршрут YouTube." });
+        }
+        finally
+        {
+            _youtubeCheckBusy = false;
+        }
     }
 
     private async Task CheckYtDlpForWebAsync()
@@ -2611,18 +2611,11 @@ public partial class PlayerWindow : Window
     private static object ToTelemetryDto(TelemetrySample s) => new
     {
         ramMb = s.RamMb,
+        playerRamMb = s.PlayerRamMb,
         cpuPercent = s.CpuPercent,
         gpuPercent = s.GpuPercent,
         processCount = s.ProcessCount
     };
-
-    private object SampleTelemetryDto()
-    {
-        var cur = _telemetry.LastSample;
-        if (cur.RamMb > 0)
-            return ToTelemetryDto(cur);
-        return ToTelemetryDto(_telemetry.Sample());
-    }
 
     private void PushTelemetrySample()
     {
@@ -2655,14 +2648,16 @@ public partial class PlayerWindow : Window
 
     private void PushResumeSnapshot()
     {
-        var playlists = _library.GetPlaylists();
+        if (!_webViewReady) return;
+
+        RefreshLibrarySnapshot();
         var (queueItems, _) = _player.GetQueueSnapshot();
         var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
 
         PostToWeb("resumeSnapshot", new
         {
             favorites = _favorites.Select(ToDto).ToList(),
-            playlists = playlists.Select(ToPlaylistDto).ToList(),
+            playlists = _playlists.Select(ToPlaylistDto).ToList(),
             queue = queueItems.Select(ToDto).ToList(),
             currentTrack = cur != null ? ToDto(cur) : null,
             coverDataUrl = _lastCoverDataUrl,
@@ -2673,8 +2668,6 @@ public partial class PlayerWindow : Window
             repeatMode = (int)_player.RepeatMode,
             shuffle = _player.ShuffleEnabled,
             windowSettings = BuildWindowSettingsDto(),
-            alice = BuildAliceStateDto(),
-            voice = BuildVoiceStateDto(),
             youtubeCookiesConnected = YtDlpMusicProvider.HasYouTubeCookies,
             externalSource = !_controller.IsLocalActive ? _controller.CurrentMediaState?.ActiveBrand : null
         });
@@ -2682,25 +2675,13 @@ public partial class PlayerWindow : Window
 
     private void PushFullInitState()
     {
-        _favorites = _library.GetFavorites();
-        _downloads.SyncDownloadedFlags(_favorites);
-        RegisterTracks(_favorites);
-
-        var playlists = _library.GetPlaylists();
-        foreach (var pl in playlists)
-        {
-            _downloads.SyncDownloadedFlags(pl.Tracks);
-            RegisterTracks(pl.Tracks);
-        }
-
+        RefreshLibrarySnapshot();
         var (queueItems, _) = _player.GetQueueSnapshot();
-        RegisterTracks(queueItems);
 
         if (!_controller.IsLocalActive && _externalActiveTrack == null && _controller.CurrentMediaState != null)
             OnControllerStateChanged(_controller.CurrentMediaState);
 
         var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
-        if (cur != null) RegisterTrack(cur);
 
         var s = _settings.Current;
 
@@ -2714,7 +2695,7 @@ public partial class PlayerWindow : Window
             spotifyUserName = s.SpotifyUserName ?? "",
             youtubeCookiesConnected = YtDlpMusicProvider.HasYouTubeCookies,
             favorites = _favorites.Select(ToDto).ToList(),
-            playlists = playlists.Select(ToPlaylistDto).ToList(),
+            playlists = _playlists.Select(ToPlaylistDto).ToList(),
             queue = queueItems.Select(ToDto).ToList(),
             currentTrack = cur != null ? ToDto(cur) : null,
             coverDataUrl = _lastCoverDataUrl,
@@ -2726,9 +2707,6 @@ public partial class PlayerWindow : Window
             shuffle = _player.ShuffleEnabled,
             compact = _isCompactMode,
             windowSettings = BuildWindowSettingsDto(),
-            alice = BuildAliceStateDto(),
-            voice = BuildVoiceStateDto(),
-            telemetry = SampleTelemetryDto(),
             externalSource = !_controller.IsLocalActive ? _controller.CurrentMediaState?.ActiveBrand : null,
             eq = new
             {
@@ -2748,37 +2726,31 @@ public partial class PlayerWindow : Window
             PostToWeb("uiVisibility", new { visible = false });
     }
 
-    private void PushLibraryUpdate()
+    private void RefreshLibrarySnapshot()
     {
+        if (!_libraryDirty) return;
         _favorites = _library.GetFavorites();
         _downloads.SyncDownloadedFlags(_favorites);
-        RegisterTracks(_favorites);
-
-        var playlists = _library.GetPlaylists();
-        foreach (var pl in playlists)
-        {
+        _playlists = _library.GetPlaylists();
+        foreach (var pl in _playlists)
             _downloads.SyncDownloadedFlags(pl.Tracks);
-            RegisterTracks(pl.Tracks);
-        }
+        _libraryDirty = false;
+    }
 
-        _library.SyncLikedFlags(_currentResults);
-        var allSearchVariants = _currentSearchGroups.SelectMany(g => g.Variants).ToList();
-        if (allSearchVariants.Count > 0)
-        {
-            _library.SyncLikedFlags(allSearchVariants);
-            _downloads.SyncDownloadedFlags(allSearchVariants);
-        }
-        else
-        {
-            _library.SyncLikedFlags(_currentResults);
-            _downloads.SyncDownloadedFlags(_currentResults);
-        }
+    private void PushLibraryUpdate()
+    {
+        RefreshLibrarySnapshot();
+        var searchTracks = _currentSearchGroups.Count > 0
+            ? _currentSearchGroups.SelectMany(g => g.Variants)
+            : _currentResults;
+        _library.SyncLikedFlags(searchTracks);
+        _downloads.SyncDownloadedFlags(searchTracks);
 
         var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
         PostToWeb("libraryUpdate", new
         {
             favorites = _favorites.Select(ToDto).ToList(),
-            playlists = playlists.Select(ToPlaylistDto).ToList(),
+            playlists = _playlists.Select(ToPlaylistDto).ToList(),
             currentTrackLiked = cur != null && _library.IsLiked(cur),
             currentTrackDownloaded = cur != null && (_downloads.TryGetLocalFile(cur) != null || cur.IsDownloaded)
         });
@@ -2804,7 +2776,6 @@ public partial class PlayerWindow : Window
         var (items, _) = _player.GetQueueSnapshot();
         _library.SyncLikedFlags(items);
         _downloads.SyncDownloadedFlags(items);
-        RegisterTracks(items);
         PostToWeb("queueUpdate", new { items = items.Select(ToDto).ToList() });
     }
 
@@ -2819,20 +2790,6 @@ public partial class PlayerWindow : Window
             bands = s.EqualizerBands,
             rate = s.PlaybackRate
         });
-    }
-
-    private void SyncAllDownloadedStates()
-    {
-        var allSearchVariants = _currentSearchGroups.SelectMany(g => g.Variants).ToList();
-        _downloads.SyncDownloadedFlags(allSearchVariants.Count > 0 ? allSearchVariants : _currentResults);
-        _downloads.SyncDownloadedFlags(_favorites);
-        foreach (var pl in _library.GetPlaylists())
-            _downloads.SyncDownloadedFlags(pl.Tracks);
-
-        if (_player.CurrentTrack != null)
-            _downloads.TryGetLocalFile(_player.CurrentTrack);
-
-        PushLibraryUpdate();
     }
 
     #region Поиск и воспроизведение
@@ -2892,7 +2849,6 @@ public partial class PlayerWindow : Window
             {
                 _library.SyncLikedFlags(resolved.Tracks);
                 _downloads.SyncDownloadedFlags(resolved.Tracks);
-                RegisterTracks(resolved.Tracks);
                 _rawSearchTracks = resolved.Tracks.ToList();
                 _currentSearchGroups = resolved.Tracks.Select(t => new SearchTrackGroup
                 {
@@ -2923,7 +2879,6 @@ public partial class PlayerWindow : Window
             _searchCts?.Cancel();
             _library.SyncLikedFlags(new[] { directTrack });
             _downloads.SyncDownloadedFlags(new[] { directTrack });
-            RegisterTrack(directTrack);
 
             _rawSearchTracks = new List<TrackItem> { directTrack };
             _currentSearchGroups = new List<SearchTrackGroup>
@@ -2983,7 +2938,6 @@ public partial class PlayerWindow : Window
             var allVariants = groups.SelectMany(g => g.Variants).ToList();
             _library.SyncLikedFlags(allVariants);
             _downloads.SyncDownloadedFlags(allVariants);
-            RegisterTracks(allVariants);
 
             _rawSearchTracks = rawMerged;
             _currentSearchGroups = groups;
@@ -2993,7 +2947,9 @@ public partial class PlayerWindow : Window
                 ? (allVariants.Count > groups.Count
                     ? $"Найдено: {groups.Count} (из {allVariants.Count} версий)"
                     : $"Найдено: {groups.Count}. Клик — включить")
-                : "Ничего не найдено";
+                : activeProviders.Count == 1 && activeProviders[0].BrandKey is "youtube" or "soundcloud"
+                    ? "Результатов нет. Если сервис недоступен, проверьте прокси в настройках."
+                    : "Ничего не найдено";
 
             PostToWeb("searchResults", new
             {
@@ -3065,7 +3021,6 @@ public partial class PlayerWindow : Window
             var allVariants = combinedGroups.SelectMany(g => g.Variants).ToList();
             _library.SyncLikedFlags(allVariants);
             _downloads.SyncDownloadedFlags(allVariants);
-            RegisterTracks(allVariants);
 
             _rawSearchTracks = mergedRaw;
             _currentSearchGroups = combinedGroups;
@@ -3103,6 +3058,8 @@ public partial class PlayerWindow : Window
         var tasks = providers.Select(async p =>
         {
             int sec = baseTimeoutSec;
+            if (singleProviderMode && p.BrandKey is "youtube" or "soundcloud")
+                sec = 13;
             if (string.Equals(p.BrandKey, "spotify", StringComparison.OrdinalIgnoreCase))
             {
                 if (singleProviderMode || (p is SpotifyMusicProvider sp && sp.IsAuthenticated))
@@ -3560,7 +3517,7 @@ public partial class PlayerWindow : Window
         }
         else if (listKind == "playlist" && !string.IsNullOrWhiteSpace(playlistId))
         {
-            var pl = _library.GetPlaylists().FirstOrDefault(p => p.Id == playlistId);
+            var pl = _playlists.Find(p => p.Id == playlistId);
             queue = pl?.Tracks ?? new List<TrackItem>();
         }
         else
@@ -3652,12 +3609,58 @@ public partial class PlayerWindow : Window
         return true;
     }
 
+    private async Task ImportAudioFilesAsync()
+    {
+        if (_isImportingAudio) return;
+        _isImportingAudio = true;
+        try
+        {
+            var dialog = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Добавить аудиофайлы с компьютера",
+                Filter = LibraryService.AudioFileFilter,
+                Multiselect = true,
+                CheckFileExists = true
+            };
+            if (dialog.ShowDialog(this) != true) return;
+
+            var paths = dialog.FileNames;
+            var (added, duplicates, skipped) = await Task.Run(() => _library.ImportAudioFiles(paths));
+            if (added == 0 && duplicates == 0)
+            {
+                PostToWeb("status", new { message = "Среди выбранных файлов нет доступных аудиотреков" });
+                return;
+            }
+
+            var counts = new List<string> { $"Добавлено: {added}" };
+            if (duplicates > 0) counts.Add($"Уже в плейлисте: {duplicates}");
+            if (skipped > 0) counts.Add($"Пропущено: {skipped}");
+            // LibraryChanged ставит обновление списка в очередь диспетчера до открытия плейлиста.
+            _ = Dispatcher.BeginInvoke(() =>
+                PostToWeb("audioImported", new { playlistId = LibraryService.ComputerPlaylistId, message = string.Join(" · ", counts) }));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            PostToWeb("status", new { message = "Не удалось сохранить импортированные треки в медиатеке" });
+        }
+        finally
+        {
+            _isImportingAudio = false;
+        }
+    }
+
     private async Task HandleDownloadOrRevealAsync(TrackItem track)
     {
         var local = _downloads.TryGetLocalFile(track);
-        if (!string.IsNullOrWhiteSpace(local) && File.Exists(local))
+        if (!string.IsNullOrWhiteSpace(local))
         {
             DownloadService.RevealInExplorer(local);
+            return;
+        }
+
+        if (track.IsImportedFile)
+        {
+            PostToWeb("status", new { message = "Аудиофайл недоступен. Проверьте его расположение." });
             return;
         }
 
@@ -3846,7 +3849,7 @@ public partial class PlayerWindow : Window
 
     private async Task RemoveTrackFromPlaylistSyncedAsync(string playlistId, string trackKey)
     {
-        var pl = _library.GetPlaylists().FirstOrDefault(p => p.Id == playlistId);
+        var pl = _playlists.Find(p => p.Id == playlistId);
         if (pl == null) return;
 
         TrackItem? track = pl.Tracks.FirstOrDefault(t => string.Equals(t.UniqueKey, trackKey, StringComparison.OrdinalIgnoreCase));
@@ -3900,7 +3903,6 @@ public partial class PlayerWindow : Window
         _lastExternalVisualKey = null;
         _currentMs = 0;
         _totalMs = track.Duration > TimeSpan.Zero ? (long)track.Duration.TotalMilliseconds : 0;
-        RegisterTrack(track);
         _downloads.TryGetLocalFile(track);
         _library.SyncLikedFlags(new[] { track });
 
@@ -3916,7 +3918,8 @@ public partial class PlayerWindow : Window
             });
         });
 
-        _ = LoadCoverDataUrlAsync(track);
+        if (!string.IsNullOrWhiteSpace(track.CoverUrl))
+            _ = LoadCoverDataUrlAsync(track);
     }
 
     private async Task LoadCoverDataUrlAsync(TrackItem track)
@@ -3933,11 +3936,8 @@ public partial class PlayerWindow : Window
         _ = Dispatcher.BeginInvoke(() =>
         {
             if (_isUiSuspended || _player.CurrentTrack?.UniqueKey != track.UniqueKey) return;
-            PostToWeb("trackChanged", new
-            {
-                track = ToDto(track),
-                coverDataUrl = dataUrl
-            });
+            if (dataUrl != null)
+                PostToWeb("trackCover", new { trackKey = track.UniqueKey, coverDataUrl = dataUrl });
         });
     }
 
@@ -4006,7 +4006,6 @@ public partial class PlayerWindow : Window
 
         _library.SyncLikedFlags(new[] { extTrack });
         _downloads.SyncDownloadedFlags(new[] { extTrack });
-        RegisterTrack(extTrack);
         _externalActiveTrack = extTrack;
 
         _isPlaying = state.IsPlaying;
@@ -4068,7 +4067,6 @@ public partial class PlayerWindow : Window
         var (waveItems, _) = _player.GetQueueSnapshot();
         _library.SyncLikedFlags(waveItems);
         _downloads.SyncDownloadedFlags(waveItems);
-        foreach (var t in waveItems) RegisterTrack(t);
 
         PushQueueUpdate();
         PostToWeb("showTab", new { tab = "queue" });
@@ -4097,7 +4095,6 @@ public partial class PlayerWindow : Window
         var (mixItems, _) = _player.GetQueueSnapshot();
         _library.SyncLikedFlags(mixItems);
         _downloads.SyncDownloadedFlags(mixItems);
-        foreach (var t in mixItems) RegisterTrack(t);
 
         PushQueueUpdate();
         PostToWeb("showTab", new { tab = "queue" });
@@ -4138,32 +4135,23 @@ public partial class PlayerWindow : Window
 
     #region Helpers & DTO mapping
 
-    private void RegisterTracks(IEnumerable<TrackItem> tracks)
+    private bool TryResolveTrack(string? trackKey, [NotNullWhen(true)] out TrackItem? track)
     {
-        foreach (var t in tracks) RegisterTrack(t);
-    }
+        track = null;
+        if (string.IsNullOrWhiteSpace(trackKey)) return false;
 
-    private void RegisterTrack(TrackItem track)
-    {
-        if (!string.IsNullOrWhiteSpace(track.UniqueKey))
-            _trackIndex[track.UniqueKey] = track;
-    }
+        bool MatchesKey(TrackItem? item)
+            => item != null && string.Equals(item.UniqueKey, trackKey, StringComparison.OrdinalIgnoreCase);
 
-    private bool TryResolveTrack(string? trackKey, out TrackItem track)
-    {
-        if (!string.IsNullOrWhiteSpace(trackKey) && _trackIndex.TryGetValue(trackKey, out var found))
-        {
-            track = found;
-            return true;
-        }
-        if (_player.CurrentTrack != null &&
-            string.Equals(_player.CurrentTrack.UniqueKey, trackKey, StringComparison.OrdinalIgnoreCase))
-        {
-            track = _player.CurrentTrack;
-            return true;
-        }
-        track = null!;
-        return false;
+        var localTrack = _player.CurrentTrack;
+        var externalTrack = _externalActiveTrack;
+        track = (MatchesKey(localTrack) ? localTrack : MatchesKey(externalTrack) ? externalTrack : null)
+            ?? _currentSearchGroups.SelectMany(g => g.Variants).FirstOrDefault(MatchesKey)
+            ?? _currentResults.Find(MatchesKey)
+            ?? _player.FindQueuedTrack(trackKey)
+            ?? _favorites.Find(MatchesKey)
+            ?? _playlists.SelectMany(pl => pl.Tracks).FirstOrDefault(MatchesKey);
+        return track != null;
     }
 
 
@@ -4220,6 +4208,7 @@ public partial class PlayerWindow : Window
         name = pl.Name,
         isPinned = pl.IsPinned,
         isExternal = pl.IsExternal,
+        isComputerFiles = pl.Id == LibraryService.ComputerPlaylistId,
         platformBrand = pl.PlatformBrand,
         countText = pl.CountText,
         showPlatformBadge = pl.ShowPlatformBadge,
@@ -4238,711 +4227,4 @@ public partial class PlayerWindow : Window
 
     #endregion
 
-    #region Алиса и голосовое управление
-
-    private object BuildAliceStateDto()
-    {
-        return new
-        {
-            speechPackAvailable = AliceVoiceRecognizer.HasWindowsSpeechPack(),
-            listening = _isVoiceListening,
-            lastQuery = _lastAliceQuery,
-            lastReply = _lastAliceReply
-        };
-    }
-
-    private void PushAliceStateUpdate()
-    {
-        PostToWeb("aliceState", BuildAliceStateDto());
-    }
-
-    private object BuildAliceStatusSnapshot()
-    {
-        var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
-        var (queueItems, idx) = _player.GetQueueSnapshot();
-        return new
-        {
-            isPlaying = _isPlaying,
-            volume = _player.Volume,
-            shuffle = _player.ShuffleEnabled,
-            repeatMode = _player.RepeatMode.ToString().ToLowerInvariant(),
-            compact = _isCompactMode,
-            queueCount = queueItems.Count,
-            currentIndex = idx,
-            track = cur != null ? new
-            {
-                id = cur.Id,
-                title = cur.Title,
-                artist = cur.Artist,
-                source = cur.Source,
-                brandKey = cur.BrandKey,
-                durationText = cur.DurationText,
-                isLiked = cur.IsLiked
-            } : null
-        };
-    }
-
-    private string DescribeNowPlayingReply()
-    {
-        var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
-        if (cur == null)
-            return "Сейчас ничего не играет. Скажите, что включить, или попросите «Мою волну».";
-
-        string stateWord = _isPlaying ? "Сейчас играет" : "На паузе";
-        return $"{stateWord}: {cur.Artist} — {cur.Title} ({cur.Source}). Громкость {_player.Volume}%.";
-    }
-
-    private Task<AliceCommandResult> ExecuteAliceCommandAsync(string phrase)
-        => Dispatcher.InvokeAsync(() => ExecuteAliceCommandCoreAsync(phrase)).Task.Unwrap();
-
-    private async Task<AliceCommandResult> ExecuteAliceCommandCoreAsync(string phrase)
-    {
-        var parsed = AliceCommandParser.Parse(
-            phrase,
-            AliceCommandParser.ExpandWakeAliases(_settings.Current.VoiceWakeWords));
-        string reply;
-        bool ok = true;
-        string action = parsed.Type.ToString();
-
-        switch (parsed.Type)
-        {
-            case AliceCommandType.Help:
-                reply = "Скажите: «включи …», «включи плейлист …», «включи радио», «пауза», «следующий», «громкость 50», «моя волна», «вк микс», «лайк», «таймер сна 30 минут», «сколько времени».";
-                break;
-
-            case AliceCommandType.WhatTime:
-                reply = $"Сейчас {DateTime.Now:HH:mm}";
-                break;
-
-            case AliceCommandType.RepeatLastReply:
-                reply = !string.IsNullOrWhiteSpace(_lastAliceReply)
-                    ? _lastAliceReply
-                    : "Пока нечего повторять";
-                break;
-
-            case AliceCommandType.CancelSleepTimer:
-                _sleepTimer?.Stop();
-                _sleepTimerMinutes = 0;
-                _sleepTimerEndsUtc = DateTime.MinValue;
-                PushVoiceStateUpdate();
-                reply = "Таймер сна отменён";
-                break;
-
-            case AliceCommandType.SetSleepTimer:
-            {
-                int mins = Math.Clamp(parsed.NumberValue > 0 ? parsed.NumberValue : 15, 1, 480);
-                _sleepTimerMinutes = mins;
-                _sleepTimerEndsUtc = DateTime.UtcNow.AddMinutes(mins);
-                _sleepTimer?.Start();
-                PushVoiceStateUpdate();
-                reply = $"Таймер сна установлен на {mins} мин";
-                break;
-            }
-
-            case AliceCommandType.ScaleWindow:
-            {
-                int nextScale = parsed.BoolValue
-                    ? parsed.NumberValue
-                    : _settings.Current.WindowScalePercent + parsed.NumberValue;
-                SetWindowScale(nextScale, save: true);
-                reply = $"Размер окна: {_settings.Current.WindowScalePercent}%";
-                break;
-            }
-
-            case AliceCommandType.PlayPlaylist:
-            {
-                string plQuery = parsed.Query ?? "";
-                var allPls = _library.GetPlaylists();
-                var matched = FindBestPlaylistMatch(allPls, plQuery);
-                if (matched == null)
-                {
-                    ok = false;
-                    reply = $"Плейлист «{plQuery}» не найден";
-                }
-                else if (matched.Tracks.Count == 0)
-                {
-                    ok = false;
-                    reply = $"Плейлист «{matched.Name}» пуст";
-                }
-                else
-                {
-                    await _player.PlayFromQueueAsync(matched.Tracks, 0);
-                    reply = $"Включаю плейлист «{matched.Name}»";
-                }
-                break;
-            }
-
-            case AliceCommandType.PlayRadio:
-            {
-                _activeSearchFilter = "radio";
-                await PerformSearchAsync(parsed.Query ?? "");
-                var firstRadio = _currentResults.FirstOrDefault();
-                if (firstRadio != null)
-                {
-                    await _player.PlayFromQueueAsync(_currentResults, 0);
-                    reply = $"Включаю радио: {firstRadio.Title}";
-                }
-                else
-                {
-                    ok = false;
-                    reply = string.IsNullOrWhiteSpace(parsed.Query)
-                        ? "Не удалось загрузить радиостанции"
-                        : $"Радиостанция «{parsed.Query}» не найдена";
-                }
-                break;
-            }
-
-            case AliceCommandType.Status:
-                reply = DescribeNowPlayingReply();
-                break;
-
-            case AliceCommandType.Play:
-                if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-                {
-                    if (_player.CurrentTrack == null && _favorites.Count > 0)
-                    {
-                        await _player.PlayFromQueueAsync(_favorites, 0);
-                        reply = $"Включаю избранное: {_favorites[0].Artist} — {_favorites[0].Title}";
-                    }
-                    else
-                    {
-                        _player.Play();
-                        reply = _player.CurrentTrack != null
-                            ? $"Продолжаю: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                            : "Очередь пуста — скажите, что включить";
-                    }
-                }
-                else
-                {
-                    await _controller.SendCommandAsync("play");
-                    reply = "Воспроизведение возобновлено";
-                }
-                break;
-
-            case AliceCommandType.Pause:
-                if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-                    _player.Pause();
-                else
-                    await _controller.SendCommandAsync("pause");
-                reply = "Поставил на паузу";
-                break;
-
-            case AliceCommandType.Toggle:
-                if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-                    _player.TogglePause();
-                else
-                    await _controller.SendCommandAsync("toggle");
-                reply = _player.IsPlaying ? "Поставил на паузу" : "Воспроизведение продолжено";
-                break;
-
-            case AliceCommandType.Next:
-                if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-                    await _player.NextAsync();
-                else
-                    await _controller.SendCommandAsync("next");
-                reply = _player.CurrentTrack != null
-                    ? $"Следующий трек: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                    : "Переключил на следующий трек";
-                break;
-
-            case AliceCommandType.Prev:
-                if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-                    await _player.PrevAsync();
-                else
-                    await _controller.SendCommandAsync("prev");
-                reply = _player.CurrentTrack != null
-                    ? $"Предыдущий трек: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                    : "Переключил назад";
-                break;
-
-            case AliceCommandType.ShuffleOn:
-                _player.SetShuffle(true);
-                reply = "Перемешивание включено, очередь обновлена";
-                break;
-
-            case AliceCommandType.ShuffleOff:
-                _player.SetShuffle(false);
-                reply = "Перемешивание выключено, исходный порядок восстановлен";
-                break;
-
-            case AliceCommandType.ShuffleToggle:
-                bool sh = _player.ToggleShuffle();
-                reply = sh ? "Перемешивание включено" : "Перемешивание выключено";
-                break;
-
-            case AliceCommandType.RepeatOne:
-                _player.SetRepeatMode(RepeatMode.One);
-                reply = "Включён повтор текущего трека";
-                break;
-
-            case AliceCommandType.RepeatAll:
-                _player.SetRepeatMode(RepeatMode.All);
-                reply = "Включён повтор всей очереди";
-                break;
-
-            case AliceCommandType.RepeatOff:
-                _player.SetRepeatMode(RepeatMode.Off);
-                reply = "Повтор выключен";
-                break;
-
-            case AliceCommandType.RepeatCycle:
-            {
-                var mode = _player.CycleRepeatMode();
-                reply = mode switch
-                {
-                    RepeatMode.One => "Повтор текущего трека",
-                    RepeatMode.All => "Повтор всей очереди",
-                    _ => "Повтор выключен"
-                };
-                break;
-            }
-
-            case AliceCommandType.Mute:
-                if (_player.Volume > 0)
-                    _savedVolumeBeforeMute = _player.Volume;
-                _controller.SetAppVolume(0);
-                reply = "Звук выключен";
-                break;
-
-            case AliceCommandType.Unmute:
-            {
-                int restore = _savedVolumeBeforeMute > 0 ? _savedVolumeBeforeMute : 80;
-                _controller.SetAppVolume(restore);
-                reply = $"Звук включён: {restore}%";
-                break;
-            }
-
-            case AliceCommandType.SetVolume:
-            {
-                int v = Math.Clamp(parsed.NumberValue, 0, 100);
-                if (v > 0) _savedVolumeBeforeMute = v;
-                _controller.SetAppVolume(v);
-                reply = $"Громкость установлена на {v}%";
-                break;
-            }
-
-            case AliceCommandType.VolumeUp:
-            {
-                int v = Math.Clamp(_player.Volume + parsed.NumberValue, 0, 100);
-                if (v > 0) _savedVolumeBeforeMute = v;
-                _controller.SetAppVolume(v);
-                reply = $"Громче: {v}%";
-                break;
-            }
-
-            case AliceCommandType.VolumeDown:
-            {
-                int v = Math.Clamp(_player.Volume - parsed.NumberValue, 0, 100);
-                _controller.SetAppVolume(v);
-                reply = $"Тише: {v}%";
-                break;
-            }
-
-            case AliceCommandType.SeekRelative:
-                await _controller.SeekRelativeMsAsync(parsed.NumberValue * 1000L);
-                reply = parsed.NumberValue >= 0
-                    ? $"Перемотал вперёд на {parsed.NumberValue} сек"
-                    : $"Перемотал назад на {Math.Abs(parsed.NumberValue)} сек";
-                break;
-
-            case AliceCommandType.SetCompact:
-                RestoreFromTray();
-                SetCompactMode(parsed.BoolValue, save: true);
-                reply = parsed.BoolValue ? "Включён компактный режим" : "Окно развёрнуто";
-                break;
-
-            case AliceCommandType.ShowWindow:
-                RestoreFromTray();
-                reply = "Окно OmniWave открыто";
-                break;
-
-            case AliceCommandType.HideToTray:
-                HideToTray();
-                reply = "Окно свёрнуто в трей";
-                break;
-
-            case AliceCommandType.Like:
-            {
-                var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
-                if (cur == null)
-                {
-                    ok = false;
-                    reply = "Сейчас нет активного трека для добавления в избранное";
-                }
-                else
-                {
-                    if (!_library.IsLiked(cur))
-                        _library.ToggleLike(cur);
-                    reply = $"Добавлено в избранное: {cur.Artist} — {cur.Title}";
-                }
-                break;
-            }
-
-            case AliceCommandType.Unlike:
-            {
-                var cur = _controller.IsLocalActive ? _player.CurrentTrack : (_externalActiveTrack ?? _player.CurrentTrack);
-                if (cur == null)
-                {
-                    ok = false;
-                    reply = "Сейчас нет активного трека";
-                }
-                else
-                {
-                    if (_library.IsLiked(cur))
-                        _library.ToggleLike(cur);
-                    reply = $"Убрано из избранного: {cur.Title}";
-                }
-                break;
-            }
-
-            case AliceCommandType.YandexWave:
-                if (!_yandex.IsAuthenticated)
-                {
-                    ok = false;
-                    reply = "Войдите в Яндекс Музыку в настройках, чтобы запускать «Мою волну»";
-                }
-                else
-                {
-                    await StartYandexMyWaveAsync();
-                    reply = _player.CurrentTrack != null
-                        ? $"Запускаю «Мою волну»: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                        : "Запускаю «Мою волну» Яндекса";
-                }
-                break;
-
-            case AliceCommandType.VkMix:
-                if (!_vk.IsAuthenticated)
-                {
-                    ok = false;
-                    reply = "Войдите в VK Музыку в настройках, чтобы запускать «VK Микс»";
-                }
-                else
-                {
-                    await StartVkMixAsync();
-                    reply = _player.CurrentTrack != null
-                        ? $"Запускаю «VK Микс»: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                        : "Запускаю «VK Микс»";
-                }
-                break;
-
-            case AliceCommandType.PlayFavorites:
-                if (_favorites.Count == 0)
-                {
-                    ok = false;
-                    reply = "Список избранного пока пуст";
-                }
-                else
-                {
-                    await _player.PlayFromQueueAsync(_favorites, 0);
-                    reply = $"Включаю избранное: {_favorites[0].Artist} — {_favorites[0].Title}";
-                }
-                break;
-
-            case AliceCommandType.ShuffleFavorites:
-                if (_favorites.Count == 0)
-                {
-                    ok = false;
-                    reply = "Список избранного пока пуст";
-                }
-                else
-                {
-                    await _player.PlayShuffledFromQueueAsync(_favorites);
-                    reply = _player.CurrentTrack != null
-                        ? $"Перемешал избранное: {_player.CurrentTrack.Artist} — {_player.CurrentTrack.Title}"
-                        : "Включил избранное вперемешку";
-                }
-                break;
-
-            case AliceCommandType.SearchAndPlay:
-            default:
-            {
-                if (string.IsNullOrWhiteSpace(parsed.Query))
-                {
-                    reply = "Не расслышал запрос. Повторите, что нужно включить.";
-                    ok = false;
-                    break;
-                }
-
-                _activeSearchFilter = "all";
-                await PerformSearchAsync(parsed.Query);
-                var first = _currentResults.FirstOrDefault();
-                if (first != null)
-                {
-                    await _player.PlayFromQueueAsync(_currentResults, 0);
-                    reply = $"Включаю {first.Artist} — {first.Title} ({first.Source})";
-                }
-                else
-                {
-                    ok = false;
-                    reply = $"Не удалось найти трек по запросу «{parsed.Query}»";
-                }
-                break;
-            }
-        }
-
-        PublishAliceOutcome(phrase, reply, ok, action);
-        return new AliceCommandResult(ok, reply, action, parsed.Query, BuildAliceStatusSnapshot());
-    }
-
-    private void PublishAliceOutcome(string query, string reply, bool ok, string action)
-    {
-        _lastAliceQuery = (query ?? "").Trim();
-        _lastAliceReply = reply;
-        PostToWeb("aliceReply", new
-        {
-            query = _lastAliceQuery,
-            reply,
-            ok,
-            action
-        });
-        PostToWeb("status", new { message = reply });
-    }
-
-    public void TriggerVoiceAssistantFromHotkey()
-    {
-        _ = StartVoiceListeningAsync();
-    }
-
-    private object BuildVoiceStateDto(VoiceAssistantStatus? overrideStatus = null)
-    {
-        var s = _settings.Current;
-        var st = overrideStatus ?? _voiceAssistant?.GetStatusSnapshot();
-        int sleepRemainingMin = (_sleepTimer?.IsEnabled == true && _sleepTimerEndsUtc > DateTime.UtcNow)
-            ? Math.Max(1, (int)Math.Ceiling((_sleepTimerEndsUtc - DateTime.UtcNow).TotalMinutes))
-            : 0;
-
-        return new
-        {
-            state = st?.StateKey ?? (s.VoiceAssistantEnabled ? "notInstalled" : "disabled"),
-            statusText = st?.StatusText ?? (s.VoiceAssistantEnabled ? "Установите модели распознавания" : "Помощник выключен"),
-            liveTranscript = st?.LiveTranscript ?? "",
-            lastCommand = st?.LastCommand ?? "",
-            lastReply = st?.LastReply ?? "",
-            audioLevel = st != null ? Math.Round(st.AudioLevel, 3) : 0.0,
-            enabled = s.VoiceAssistantEnabled,
-            volume = s.VoiceAssistantVolume,
-            voskReady = st?.VoskReady ?? _voiceModels.IsVoskReady(),
-            gigaAmReady = st?.GigaAmReady ?? _voiceModels.IsGigaAmReady(),
-            neuralTtsReady = st?.NeuralTtsReady ?? _voiceModels.IsNeuralTtsReady(),
-            downloadBusy = st?.DownloadBusy ?? false,
-            downloadPercent = st?.DownloadPercent ?? 0,
-            downloadStage = st?.DownloadStage ?? "",
-            downloadMb = st?.DownloadMb ?? 0,
-            downloadTotalMb = st?.DownloadTotalMb ?? 0,
-            diskUsageMb = st?.DiskUsageMb ?? _voiceModels.GetTotalDiskUsageMb(),
-            wakeWordEnabled = s.VoiceWakeWordEnabled,
-            wakeWords = s.VoiceWakeWords,
-            ttsEnabled = s.VoiceTtsEnabled,
-            ttsVoiceName = s.VoiceTtsVoiceName,
-            duckMusic = s.VoiceDuckMusic,
-            hotkeyEnabled = s.VoiceHotkeyEnabled,
-            inputDeviceIndex = s.VoiceInputDeviceIndex,
-            sleepTimerMinutes = sleepRemainingMin,
-            russianVoices = VoiceFeedbackService.GetAvailableVoices(_voiceModels).Select(v => new
-            {
-                id = v.Id,
-                displayName = v.DisplayName,
-                shortName = v.ShortName
-            }).ToList(),
-            inputDevices = MicrophoneCaptureService.GetInputDevices().Select(d => new
-            {
-                index = d.DeviceIndex,
-                name = d.Name
-            }).ToList()
-        };
-    }
-
-    private void PushVoiceStateUpdate()
-    {
-        PostVoiceStateUpdate(_voiceAssistant?.GetStatusSnapshot());
-    }
-
-    private void PostVoiceStateUpdate(VoiceAssistantStatus? status)
-    {
-        if (_isUiSuspended || !_webViewReady) return;
-        PostToWeb("voiceState", BuildVoiceStateDto(status));
-    }
-
-    private void SaveVoiceSettingsFromWeb(JsonElement root)
-    {
-        bool enabled = !root.TryGetProperty("enabled", out var enEl) || enEl.ValueKind != JsonValueKind.False;
-        int voiceVol = Math.Clamp(ReadInt(root, "volume", _settings.Current.VoiceAssistantVolume), 0, 100);
-        bool wakeOn = root.TryGetProperty("wakeWordEnabled", out var wkEl)
-            ? wkEl.ValueKind == JsonValueKind.True
-            : _settings.Current.VoiceWakeWordEnabled;
-        string wakeWords = ReadStr(root, "wakeWords") ?? _settings.Current.VoiceWakeWords;
-        bool ttsOn = !root.TryGetProperty("ttsEnabled", out var ttEl) || ttEl.ValueKind != JsonValueKind.False;
-        string ttsVoice = ReadStr(root, "ttsVoiceName") ?? _settings.Current.VoiceTtsVoiceName;
-        bool duck = !root.TryGetProperty("duckMusic", out var dkEl) || dkEl.ValueKind != JsonValueKind.False;
-        bool hotkeyOn = !root.TryGetProperty("hotkeyEnabled", out var hkEl) || hkEl.ValueKind != JsonValueKind.False;
-        int devIdx = ReadInt(root, "inputDeviceIndex", _settings.Current.VoiceInputDeviceIndex);
-
-        _isSettingsApplying = true;
-        try
-        {
-            _settings.Update(s =>
-            {
-                s.VoiceAssistantEnabled = enabled;
-                s.VoiceAssistantVolume = voiceVol;
-                s.VoiceWakeWordEnabled = wakeOn;
-                s.VoiceWakeWords = wakeWords;
-                s.VoiceTtsEnabled = ttsOn;
-                s.VoiceTtsVoiceName = ttsVoice;
-                s.VoiceDuckMusic = duck;
-                s.VoiceHotkeyEnabled = hotkeyOn;
-                s.VoiceInputDeviceIndex = devIdx;
-            }, notify: true);
-        }
-        finally
-        {
-            _isSettingsApplying = false;
-        }
-
-        PushVoiceStateUpdate();
-    }
-
-    private async Task InstallVoiceModelsForWebAsync(string mode)
-    {
-        if (_voiceAssistant == null) return;
-        PostToWeb("status", new { message = "Начинаю установку офлайн-моделей речи..." });
-        var res = await _voiceAssistant.InstallModelsAsync(mode);
-        PushVoiceStateUpdate();
-        PostToWeb("status", new { message = res.Message });
-    }
-
-    private async Task TestVoiceTtsAsync()
-    {
-        if (!_voiceModels.IsNeuralTtsReady())
-        {
-            PostToWeb("status", new { message = "Сначала скачайте нейро-голос Supertonic 3 в настройках" });
-            return;
-        }
-
-        _voiceFeedback.VolumePercent = _settings.Current.VoiceAssistantVolume;
-        if (_voiceFeedback.VolumePercent <= 0)
-        {
-            PostToWeb("status", new { message = "Громкость помощника на 0%" });
-            return;
-        }
-
-        bool duck = _settings.Current.VoiceDuckMusic;
-        string voice = _settings.Current.VoiceTtsVoiceName;
-        if (duck) _player.SetDucking(true);
-        try
-        {
-            await _voiceFeedback.SpeakAsync("Привет! Включаю Linkin Park — Numb. Голосовой помощник OmniWave готов к работе.", voice);
-        }
-        finally
-        {
-            if (duck) _player.SetDucking(false);
-        }
-    }
-
-    private async Task OnSleepTimerTickAsync()
-    {
-        if (_sleepTimer == null || !_sleepTimer.IsEnabled) return;
-        if (DateTime.UtcNow < _sleepTimerEndsUtc) return;
-
-        _sleepTimer.Stop();
-        _sleepTimerMinutes = 0;
-        _sleepTimerEndsUtc = DateTime.MinValue;
-
-        if (_controller.IsLocalActive || (_player.CurrentTrack != null && _externalActiveTrack == null))
-            _player.Pause();
-        else
-            await _controller.SendCommandAsync("pause");
-
-        PushVoiceStateUpdate();
-        PostToWeb("status", new { message = "Таймер сна: воспроизведение остановлено" });
-    }
-
-    private static UserPlaylist? FindBestPlaylistMatch(List<UserPlaylist> playlists, string rawQuery)
-    {
-        if (playlists.Count == 0 || string.IsNullOrWhiteSpace(rawQuery)) return null;
-        string normQ = rawQuery.Trim().ToLowerInvariant().Replace('ё', 'е');
-
-        var exact = playlists.FirstOrDefault(p =>
-            string.Equals(p.Name.Trim().ToLowerInvariant().Replace('ё', 'е'), normQ, StringComparison.Ordinal));
-        if (exact != null) return exact;
-
-        var contains = playlists.FirstOrDefault(p =>
-            p.Name.ToLowerInvariant().Replace('ё', 'е').Contains(normQ, StringComparison.Ordinal));
-        if (contains != null) return contains;
-
-        var words = normQ.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return playlists.FirstOrDefault(p =>
-        {
-            var n = p.Name.ToLowerInvariant().Replace('ё', 'е');
-            return words.Length > 0 && words.All(w => n.Contains(w, StringComparison.Ordinal));
-        });
-    }
-
-    private void StopVoiceListening()
-    {
-        _voiceAssistant?.CancelActiveListening();
-        var prev = _voiceCts;
-        _voiceCts = null;
-        if (prev != null)
-        {
-            try { prev.Cancel(); } catch { }
-            try { prev.Dispose(); } catch { }
-        }
-        _isVoiceListening = false;
-        PostToWeb("aliceVoiceState", new { listening = false, mode = "", message = "" });
-    }
-
-    private async Task StartVoiceListeningAsync()
-    {
-        if (!_settings.Current.VoiceAssistantEnabled)
-        {
-            ShowSettingsSection("alice");
-            PostToWeb("status", new { message = "Голосовой помощник выключен в настройках" });
-            return;
-        }
-
-        if (_voiceAssistant != null &&
-            (_voiceModels.IsGigaAmReady() || _voiceModels.IsVoskReady()))
-        {
-            await _voiceAssistant.ToggleManualListeningAsync();
-            return;
-        }
-
-        ShowSettingsSection("alice");
-        PostToWeb("status", new { message = "Установите офлайн-модели во вкладке настроек голосового помощника" });
-
-        if (_isVoiceListening)
-        {
-            StopVoiceListening();
-            return;
-        }
-
-        if (AliceVoiceRecognizer.HasWindowsSpeechPack())
-        {
-            _voiceCts?.Cancel();
-            _voiceCts?.Dispose();
-            _voiceCts = new CancellationTokenSource();
-            var ct = _voiceCts.Token;
-
-            _isVoiceListening = true;
-            PostToWeb("aliceVoiceState", new
-            {
-                listening = true,
-                mode = "winrt",
-                focusInput = true,
-                message = "Слушаю голосовую команду..."
-            });
-
-            var result = await AliceVoiceRecognizer.RecognizeOnceWinRtAsync(ct);
-            _isVoiceListening = false;
-            PostToWeb("aliceVoiceState", new { listening = false, mode = "winrt", message = "" });
-
-            if (result.Ok && !string.IsNullOrWhiteSpace(result.Text))
-            {
-                await ExecuteAliceCommandAsync(result.Text);
-                return;
-            }
-        }
-    }
-
-    #endregion
 }

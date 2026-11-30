@@ -11,16 +11,19 @@ public class YtDlpMusicProvider : IMusicProvider
 {
     private readonly string _prefix;
     private readonly string _brandColor;
+    private readonly MediaNetworkRoute? _route;
 
     public string Name { get; }
     public string BrandKey { get; }
+    internal string? LastResolveError { get; private set; }
 
-    public YtDlpMusicProvider(string name, string brandKey, string searchPrefix, string brandColor)
+    public YtDlpMusicProvider(string name, string brandKey, string searchPrefix, string brandColor, MediaNetworkRoute? route = null)
     {
         Name = name;
         BrandKey = brandKey;
         _prefix = searchPrefix; // "scsearch" для SoundCloud, "ytsearch" для YouTube
         _brandColor = brandColor;
+        _route = route;
     }
 
     public async Task<List<TrackItem>> SearchAsync(string query, int limit = 8, CancellationToken ct = default)
@@ -28,9 +31,10 @@ public class YtDlpMusicProvider : IMusicProvider
         var results = new List<TrackItem>();
         if (string.IsNullOrWhiteSpace(query)) return results;
 
-        var cleanQuery = query.Replace("\"", "").Trim();
-        var args = $"--flat-playlist --dump-json --no-warnings --ignore-errors \"{_prefix}{limit}:{cleanQuery}\"";
-        var output = await RunYtDlpAsync(args, ct);
+        var target = $"{_prefix}{limit}:{query.Trim()}";
+        var (output, _) = await RunYtDlpAsync(
+            ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-errors", "--socket-timeout", "5", "--retries", "0"],
+            ct, target, _route);
         if (string.IsNullOrWhiteSpace(output)) return results;
 
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -112,8 +116,11 @@ public class YtDlpMusicProvider : IMusicProvider
 
     public async Task<string?> ResolveStreamUrlAsync(TrackItem track, CancellationToken ct = default)
     {
-        var args = $"-f \"bestaudio[ext=m4a]/bestaudio/best\" --socket-timeout 15 --no-playlist --no-warnings -g \"{track.PageUrl}\"";
-        var output = await RunYtDlpAsync(args, ct);
+        LastResolveError = null;
+        var (output, error) = await RunYtDlpAsync(
+            ["-f", "bestaudio[ext=m4a]/bestaudio/best", "--socket-timeout", "7", "--retries", "0", "--no-playlist", "--no-warnings", "-g"],
+            ct, track.PageUrl, _route);
+        LastResolveError = error;
         return output?.Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => l.Trim())
             .FirstOrDefault(l => l.StartsWith("http", StringComparison.OrdinalIgnoreCase));
@@ -126,7 +133,7 @@ public class YtDlpMusicProvider : IMusicProvider
 
         try
         {
-            var output = await RunYtDlpAsync("--version", timeoutCts.Token);
+            var (output, _) = await RunYtDlpAsync(["--version"], timeoutCts.Token);
             var version = output?.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(l => l.Trim())
                 .FirstOrDefault(l => !string.IsNullOrWhiteSpace(l));
@@ -148,9 +155,6 @@ public class YtDlpMusicProvider : IMusicProvider
 
     private const string YtDlpLatestReleaseUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
     private static readonly SemaphoreSlim YtDlpDownloadGate = new(1, 1);
-    private static volatile string? _lastError;
-
-    public static string? LastError => _lastError;
 
     public static string YouTubeCookiesPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -172,21 +176,11 @@ public class YtDlpMusicProvider : IMusicProvider
         }
     }
 
-    public static string GetYouTubeCookiesArgument(string? urlOrArgs)
+    private static bool IsYouTubeTarget(string target)
     {
-        if (!HasYouTubeCookies || string.IsNullOrWhiteSpace(urlOrArgs))
-            return "";
-        if (urlOrArgs.Contains("--cookies", StringComparison.OrdinalIgnoreCase))
-            return "";
-
-        bool isYouTubeArg = urlOrArgs.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-                            urlOrArgs.Contains("youtu.be", StringComparison.OrdinalIgnoreCase) ||
-                            urlOrArgs.Contains("ytsearch", StringComparison.OrdinalIgnoreCase);
-        if (!isYouTubeArg)
-            return "";
-
-        var escaped = YouTubeCookiesPath.Replace("\"", "\\\"", StringComparison.Ordinal);
-        return $"--cookies \"{escaped}\" ";
+        if (target.StartsWith("ytsearch", StringComparison.OrdinalIgnoreCase)) return true;
+        return Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
+            (uri.Host is "youtube.com" or "youtu.be" || uri.Host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase));
     }
 
     public static void SaveNetscapeCookies(
@@ -321,18 +315,12 @@ public class YtDlpMusicProvider : IMusicProvider
         return ResolveYtDlpExecutable();
     }
 
-    private static async Task<string?> RunYtDlpAsync(string arguments, CancellationToken ct)
+    internal static ProcessStartInfo BuildStartInfo(string exe, IReadOnlyList<string> arguments,
+        string? target = null, MediaNetworkRoute? route = null)
     {
-        var exe = await EnsureYtDlpExecutableAsync(ct);
-        var finalArgs = arguments;
-        var cookiesArg = GetYouTubeCookiesArgument(finalArgs);
-        if (!string.IsNullOrWhiteSpace(cookiesArg))
-            finalArgs = cookiesArg + finalArgs;
-
         var psi = new ProcessStartInfo
         {
             FileName = exe,
-            Arguments = finalArgs,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -340,6 +328,28 @@ public class YtDlpMusicProvider : IMusicProvider
             UseShellExecute = false,
             CreateNoWindow = true
         };
+        route?.AddYtDlpProxyArguments(psi);
+        if (target != null && IsYouTubeTarget(target) && HasYouTubeCookies)
+        {
+            psi.ArgumentList.Add("--cookies");
+            psi.ArgumentList.Add(YouTubeCookiesPath);
+        }
+        foreach (var arg in arguments) psi.ArgumentList.Add(arg);
+        if (target != null)
+        {
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(target);
+        }
+        return psi;
+    }
+
+    private static async Task<(string? Output, string? Error)> RunYtDlpAsync(IReadOnlyList<string> arguments,
+        CancellationToken ct, string? target = null, MediaNetworkRoute? route = null)
+    {
+        if (route != null) await route.EnsureReadyAsync(ct);
+        var exe = await EnsureYtDlpExecutableAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        var psi = BuildStartInfo(exe, arguments, target, route);
 
         Process? proc;
         try
@@ -352,7 +362,7 @@ public class YtDlpMusicProvider : IMusicProvider
                 "Не найден yt-dlp. Установите его командой 'winget install yt-dlp.yt-dlp' или положите yt-dlp.exe рядом с программой.");
         }
 
-        if (proc == null) return null;
+        if (proc == null) return (null, null);
 
         using (proc)
         {
@@ -368,20 +378,11 @@ public class YtDlpMusicProvider : IMusicProvider
             var stdout = await stdoutTask;
 
             if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout))
-            {
-                _lastError = null;
-            }
-            else if (!string.IsNullOrWhiteSpace(stderr))
-            {
-                var errLine = stderr
-                    .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                    .LastOrDefault(l => l.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
-                    ?? stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
-                if (!string.IsNullOrWhiteSpace(errLine))
-                    _lastError = errLine.Trim();
-            }
+                return (stdout, null);
 
-            return stdout;
+            var errors = stderr.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var error = errors.LastOrDefault(l => l.Contains("ERROR:", StringComparison.OrdinalIgnoreCase)) ?? errors.LastOrDefault();
+            return (stdout, error?.Trim());
         }
     }
 }

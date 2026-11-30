@@ -8,6 +8,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>DynamicIsland</AssemblyName>
+    <Version>2.0.0</Version>
+    <Product>OmniWave</Product>
+    <AssemblyTitle>OmniWave</AssemblyTitle>
+    <Description>Chroma Card music player for Windows 10 and 11.</Description>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>DynamicIsland</RootNamespace>
     <ApplicationIcon>Assets\omniwave.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -29,7 +34,6 @@
     <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.21" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.5.240627000" ExcludeAssets="build;buildTransitive;buildMultitargeting;contentFiles;analyzers" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.20.1" />
   </ItemGroup>
 
   <ItemGroup>

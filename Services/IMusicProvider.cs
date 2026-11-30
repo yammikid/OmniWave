@@ -25,8 +25,14 @@ public class TrackItem : INotifyPropertyChanged
     public string CoverUrl { get; set; } = "";
     public TimeSpan Duration { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ImportedFilePath { get; set; }
+
     [JsonIgnore]
-    public string UniqueKey => $"{BrandKey}:{PageUrl}";
+    public bool IsImportedFile => ImportedFilePath != null;
+
+    [JsonIgnore]
+    public string UniqueKey => IsImportedFile ? $"{BrandKey}:{Id}" : $"{BrandKey}:{PageUrl}";
 
     [JsonIgnore]
     public string DurationText => Duration.TotalSeconds > 0
@@ -134,6 +140,7 @@ public class TrackItem : INotifyPropertyChanged
         PageUrl = PageUrl,
         CoverUrl = CoverUrl,
         Duration = Duration,
+        ImportedFilePath = ImportedFilePath,
         IsLiked = IsLiked,
         IsCurrentlyPlaying = false,
         CoverImage = CoverImage,

@@ -20,17 +20,19 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
 
     private readonly HttpClient _http;
     private readonly YtDlpMusicProvider _fallback;
+    private readonly MediaNetworkRoute _route;
 
     public string Name => "YouTube";
     public string BrandKey => "youtube";
     public string? LastResolveError { get; private set; }
 
-    public YouTubeFastProvider()
+    public YouTubeFastProvider(MediaNetworkRoute route)
     {
-        _http = new HttpClient { Timeout = TimeSpan.FromSeconds(18) };
+        _route = route;
+        _http = route.CreateHttpClient(TimeSpan.FromSeconds(8));
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(ChromeUserAgent);
 
-        _fallback = new YtDlpMusicProvider(Name, BrandKey, "ytsearch", BrandColorHex);
+        _fallback = new YtDlpMusicProvider(Name, BrandKey, "ytsearch", BrandColorHex, route);
     }
 
     public static string? ExtractVideoId(string? url)
@@ -43,10 +45,13 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
     public async Task<List<TrackItem>> SearchAsync(string query, int limit = 8, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(query)) return new List<TrackItem>();
+        await _route.EnsureReadyAsync(ct);
 
+        var results = new List<TrackItem>();
+        using var fastSearch = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        fastSearch.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
-            var results = new List<TrackItem>();
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string? continuation = null;
 
@@ -85,10 +90,10 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
 
                 var bodyJson = JsonSerializer.Serialize(payload);
                 using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
-                using var resp = await _http.PostAsync(SearchApiUrl, content, ct);
+                using var resp = await _http.PostAsync(SearchApiUrl, content, fastSearch.Token);
                 if (!resp.IsSuccessStatusCode) break;
 
-                var respJson = await resp.Content.ReadAsStringAsync(ct);
+                var respJson = await resp.Content.ReadAsStringAsync(fastSearch.Token);
                 using var doc = JsonDocument.Parse(respJson);
 
                 string? nextContinuation = null;
@@ -99,47 +104,71 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
                 continuation = nextContinuation;
             }
 
-            if (results.Count > 0)
-                return results;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { }
 
+        if (results.Count > 0) return results;
         return await _fallback.SearchAsync(query, limit, ct);
     }
 
     public async Task<string?> ResolveStreamUrlAsync(TrackItem track, CancellationToken ct = default)
     {
         LastResolveError = null;
+        try
+        {
+            await _route.EnsureReadyAsync(ct);
+        }
+        catch (System.IO.IOException ex)
+        {
+            LastResolveError = ex.Message;
+            return null;
+        }
+
         var videoId = !string.IsNullOrWhiteSpace(track.Id)
             ? track.Id
             : ExtractVideoId(track.PageUrl);
 
+        using var fastResolve = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        fastResolve.CancelAfter(TimeSpan.FromSeconds(8));
         if (!string.IsNullOrWhiteSpace(videoId))
         {
             try
             {
-                var url = await TryPlayerEndpointAsync(videoId, track, useAndroidVr: true, ct)
-                          ?? await TryPlayerEndpointAsync(videoId, track, useAndroidVr: false, ct);
+                var url = await TryPlayerEndpointAsync(videoId, track, useAndroidVr: true, fastResolve.Token)
+                          ?? await TryPlayerEndpointAsync(videoId, track, useAndroidVr: false, fastResolve.Token);
                 if (!string.IsNullOrWhiteSpace(url))
                 {
                     LastResolveError = null;
                     return url;
                 }
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
 
-        var fallbackUrl = await _fallback.ResolveStreamUrlAsync(track, ct);
+        using var fallback = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        fallback.CancelAfter(TimeSpan.FromSeconds(12));
+        string? fallbackUrl = null;
+        try
+        {
+            fallbackUrl = await _fallback.ResolveStreamUrlAsync(track, fallback.Token);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { }
         if (!string.IsNullOrWhiteSpace(fallbackUrl))
         {
-            LastResolveError = null;
-            MediaStreamRelayService.RegisterStreamHeaders(fallbackUrl, ChromeUserAgent, "https://www.youtube.com/");
-            return fallbackUrl;
+            if (await VerifyStreamReadableAsync(fallbackUrl, ChromeUserAgent, ct))
+            {
+                LastResolveError = null;
+                RegisterStream(fallbackUrl, ChromeUserAgent);
+                return fallbackUrl;
+            }
+            LastResolveError = "YouTube: медиасервер не отдаёт аудио. Проверьте прокси в настройках.";
+            return null;
         }
 
-        var ytErr = YtDlpMusicProvider.LastError;
+        var ytErr = _fallback.LastResolveError;
         if (!string.IsNullOrWhiteSpace(ytErr))
         {
             if (ytErr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase) ||
@@ -150,10 +179,11 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
             }
             else if (string.IsNullOrWhiteSpace(LastResolveError))
             {
-                LastResolveError = ytErr;
+                LastResolveError = "YouTube: не удалось получить аудио. Проверьте доступность сервиса и прокси.";
             }
         }
 
+        LastResolveError ??= "YouTube: аудиопоток недоступен через текущее подключение.";
         return null;
     }
 
@@ -252,7 +282,7 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
             var status = stEl.GetString() ?? "";
             var reason = ps.TryGetProperty("reason", out var rEl) ? (rEl.GetString() ?? "") : "";
             if (string.Equals(status, "LOGIN_REQUIRED", StringComparison.OrdinalIgnoreCase))
-                LastResolveError = "YouTube запросил подтверждение входа для IP этого прокси (войдите в YouTube в «Аккаунтах» или смените прокси).";
+                LastResolveError = "YouTube запросил подтверждение входа. Подключите YouTube в «Аккаунтах».";
             else if (!string.IsNullOrWhiteSpace(reason))
                 LastResolveError = $"YouTube: {reason}";
             return null;
@@ -331,9 +361,12 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
         if (!await VerifyStreamReadableAsync(selectedUrl, endpointUa, ct))
             return null;
 
-        MediaStreamRelayService.RegisterStreamHeaders(selectedUrl, endpointUa, "https://www.youtube.com/");
+        RegisterStream(selectedUrl, endpointUa);
         return selectedUrl;
     }
+
+    private void RegisterStream(string url, string userAgent)
+        => MediaStreamRelayService.RegisterStream(url, new(_route, userAgent, "https://www.youtube.com/"));
 
     private async Task<bool> VerifyStreamReadableAsync(string streamUrl, string userAgent, CancellationToken ct)
     {
@@ -344,11 +377,16 @@ public class YouTubeFastProvider : IMusicProvider, IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
             req.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
-            req.Headers.TryAddWithoutValidation("Range", "bytes=0-1");
+            if (!MediaStreamRelayService.IsHlsUrl(streamUrl))
+                req.Headers.TryAddWithoutValidation("Range", "bytes=0-1");
 
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, checkCts.Token);
-            int code = (int)resp.StatusCode;
-            return resp.IsSuccessStatusCode || code == 206;
+            using var resp = await _route.StreamClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, checkCts.Token);
+            var mediaType = resp.Content.Headers.ContentType?.MediaType;
+            if (!resp.IsSuccessStatusCode || mediaType is "text/html" or "application/json")
+                return false;
+
+            await using var body = await resp.Content.ReadAsStreamAsync(checkCts.Token);
+            return await body.ReadAsync(new byte[2], checkCts.Token) > 0;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

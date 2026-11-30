@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -74,6 +76,14 @@ public class LibraryData
 
 public class LibraryService
 {
+    public const string ComputerPlaylistId = "local-audio-files";
+    private static readonly string[] AudioFilePatterns =
+    [
+        "*.mp3", "*.flac", "*.wav", "*.m4a", "*.aac", "*.ogg", "*.oga", "*.opus",
+        "*.wma", "*.aif", "*.aiff", "*.alac", "*.ape", "*.mka", "*.wv"
+    ];
+    public static string AudioFileFilter => $"Аудиофайлы|{string.Join(";", AudioFilePatterns)}";
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly string _libraryPath;
     private readonly object _lock = new();
@@ -121,12 +131,82 @@ public class LibraryService
 
     private void SaveUnlocked()
     {
+        try { WriteLibraryUnlocked(); }
+        catch { }
+    }
+
+    private void WriteLibraryUnlocked()
+    {
+        string tempPath = $"{_libraryPath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            var json = JsonSerializer.Serialize(_data, JsonOptions);
-            File.WriteAllText(_libraryPath, json);
+            using (var stream = File.Create(tempPath))
+                JsonSerializer.Serialize(stream, _data, JsonOptions);
+            File.Move(tempPath, _libraryPath, overwrite: true);
         }
-        catch { }
+        finally
+        {
+            try { File.Delete(tempPath); } catch { }
+        }
+    }
+
+    public (int Added, int Duplicates, int Skipped) ImportAudioFiles(IEnumerable<string> paths)
+    {
+        List<TrackItem> tracks = new();
+        int skipped = 0;
+        foreach (string path in paths)
+        {
+            if (!File.Exists(path) ||
+                !AudioFilePatterns.Contains("*" + Path.GetExtension(path), StringComparer.OrdinalIgnoreCase))
+            {
+                skipped++;
+                continue;
+            }
+
+            string fullPath = Path.GetFullPath(path);
+            tracks.Add(new TrackItem
+            {
+                Id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant()))),
+                Source = "С компьютера",
+                BrandKey = "local",
+                BrandColor = "#9CA3AF",
+                Title = Path.GetFileNameWithoutExtension(fullPath),
+                ImportedFilePath = fullPath
+            });
+        }
+
+        if (tracks.Count == 0) return (0, 0, skipped);
+
+        int added;
+        lock (_lock)
+        {
+            var playlist = _data.Playlists.Find(p => p.Id == ComputerPlaylistId);
+            bool isNew = playlist == null;
+            playlist ??= new UserPlaylist { Id = ComputerPlaylistId, Name = "С компьютера" };
+            var knownKeys = playlist.Tracks.Select(t => t.UniqueKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var newTracks = tracks.Where(t => knownKeys.Add(t.UniqueKey)).ToList();
+            added = newTracks.Count;
+            if (added == 0) return (0, tracks.Count, skipped);
+
+            int previousCount = playlist.Tracks.Count;
+            playlist.Tracks.AddRange(newTracks);
+            if (isNew) _data.Playlists.Add(playlist);
+            try
+            {
+                WriteLibraryUnlocked();
+            }
+            catch
+            {
+                if (isNew)
+                    _data.Playlists.Remove(playlist);
+                else
+                    playlist.Tracks.RemoveRange(previousCount, added);
+                throw;
+            }
+        }
+
+        LibraryChanged?.Invoke();
+        return (added, tracks.Count - added, skipped);
     }
 
     public bool IsLiked(TrackItem? track)

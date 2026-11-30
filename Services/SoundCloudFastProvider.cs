@@ -10,6 +10,8 @@ namespace DynamicIsland.Services;
 public class SoundCloudFastProvider : IMusicProvider, IDisposable
 {
     private const string BrandColorHex = "#FF5500";
+    private const string BrowserUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static readonly string[] FallbackClientIds =
     {
         "Hpp4j7peQTPimFlKMjTX3y3mK2946b7y",
@@ -31,6 +33,7 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
 
     private readonly HttpClient _http;
     private readonly YtDlpMusicProvider _fallback;
+    private readonly MediaNetworkRoute _route;
     private readonly SemaphoreSlim _cidLock = new(1, 1);
     private readonly string _cidFilePath;
     private readonly string _scCacheDir;
@@ -41,19 +44,13 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
     public string Name => "SoundCloud";
     public string BrandKey => "soundcloud";
 
-    public SoundCloudFastProvider()
+    public SoundCloudFastProvider(MediaNetworkRoute route)
     {
-        _http = new HttpClient(new HttpClientHandler
-        {
-            AutomaticDecompression = DecompressionMethods.All
-        })
-        {
-            Timeout = TimeSpan.FromSeconds(8)
-        };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        _route = route;
+        _http = route.CreateHttpClient(TimeSpan.FromSeconds(8));
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd(BrowserUserAgent);
 
-        _fallback = new YtDlpMusicProvider(Name, BrandKey, "scsearch", BrandColorHex);
+        _fallback = new YtDlpMusicProvider(Name, BrandKey, "scsearch", BrandColorHex, route);
 
         var dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -69,12 +66,14 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
     {
         if (string.IsNullOrWhiteSpace(query)) return new List<TrackItem>();
 
+        using var fastSearch = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        fastSearch.CancelAfter(TimeSpan.FromSeconds(4));
         try
         {
             int fetchLimit = Math.Clamp(limit * 2 + 4, 16, 40);
             var json = await GetApiJsonWithRetryAsync(
                 cid => $"https://api-v2.soundcloud.com/search/tracks?q={Uri.EscapeDataString(query.Trim())}&client_id={cid}&limit={fetchLimit}&offset=0",
-                ct);
+                fastSearch.Token);
 
             if (!string.IsNullOrWhiteSpace(json))
             {
@@ -112,12 +111,21 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
         }
     }
 
-    public async Task<string?> ResolveStreamUrlAsync(TrackItem track, CancellationToken ct = default)
+    public Task<string?> ResolveStreamUrlAsync(TrackItem track, CancellationToken ct = default)
+        => ResolveStreamCoreAsync(track, assembleHls: false, ct);
+
+    internal Task<string?> ResolveDownloadUrlAsync(TrackItem track, CancellationToken ct)
+        => ResolveStreamCoreAsync(track, assembleHls: true, ct);
+
+    private async Task<string?> ResolveStreamCoreAsync(TrackItem track, bool assembleHls, CancellationToken ct)
     {
         var cachedLocal = TryGetCachedScAudio(track);
         if (cachedLocal != null)
             return cachedLocal;
 
+        using var metadataBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        metadataBudget.CancelAfter(TimeSpan.FromSeconds(10));
+        var metadataToken = metadataBudget.Token;
         try
         {
             CachedScMedia? scMedia = null;
@@ -133,13 +141,13 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
                 {
                     trackJson = await GetApiJsonWithRetryAsync(
                         cid => $"https://api-v2.soundcloud.com/resolve?url={Uri.EscapeDataString(track.PageUrl)}&client_id={cid}",
-                        ct);
+                        metadataToken);
                 }
                 else if (!string.IsNullOrWhiteSpace(track.Id))
                 {
                     trackJson = await GetApiJsonWithRetryAsync(
                         cid => $"https://api-v2.soundcloud.com/tracks/{Uri.EscapeDataString(track.Id)}?client_id={cid}",
-                        ct);
+                        metadataToken);
                 }
 
                 if (!string.IsNullOrWhiteSpace(trackJson))
@@ -169,7 +177,7 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
             {
                 foreach (var tr in scMedia.Transcodings)
                 {
-                    ct.ThrowIfCancellationRequested();
+                    metadataToken.ThrowIfCancellationRequested();
                     string? streamJson = await GetApiJsonWithRetryAsync(cid =>
                     {
                         var sep = tr.Url.Contains('?') ? "&" : "?";
@@ -177,7 +185,7 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
                         if (!string.IsNullOrWhiteSpace(scMedia.TrackAuthorization))
                             url += $"&track_authorization={Uri.EscapeDataString(scMedia.TrackAuthorization)}";
                         return url;
-                    }, ct);
+                    }, metadataToken);
 
                     if (string.IsNullOrWhiteSpace(streamJson)) continue;
 
@@ -193,13 +201,15 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
 
                     if (string.IsNullOrWhiteSpace(finalUrl)) continue;
 
-                    if (!finalUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase))
-                        return finalUrl;
+                    bool isHls = tr.Protocol == "hls" || MediaStreamRelayService.IsHlsUrl(finalUrl);
+                    if (isHls && assembleHls)
+                    {
+                        var assembledPath = await TryAssembleHlsToLocalM4aAsync(finalUrl, track, ct);
+                        if (!string.IsNullOrWhiteSpace(assembledPath))
+                            return assembledPath;
+                    }
 
-                    var assembledPath = await TryAssembleHlsToLocalM4aAsync(finalUrl, track, ct);
-                    if (!string.IsNullOrWhiteSpace(assembledPath))
-                        return assembledPath;
-
+                    RegisterStream(finalUrl, isHls);
                     return finalUrl;
                 }
             }
@@ -209,7 +219,11 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
 
         try
         {
-            return await _fallback.ResolveStreamUrlAsync(track, ct);
+            using var fallback = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            fallback.CancelAfter(TimeSpan.FromSeconds(12));
+            var url = await _fallback.ResolveStreamUrlAsync(track, fallback.Token);
+            if (url != null) RegisterStream(url, MediaStreamRelayService.IsHlsUrl(url));
+            return url;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch
@@ -217,6 +231,9 @@ public class SoundCloudFastProvider : IMusicProvider, IDisposable
             return null;
         }
     }
+
+    private void RegisterStream(string url, bool isHls)
+        => MediaStreamRelayService.RegisterStream(url, new(_route, BrowserUserAgent, "https://soundcloud.com/", isHls));
 
     private TrackItem? ParseTrackElement(JsonElement el, bool allowMissingTranscodings = false)
     {

@@ -19,6 +19,8 @@ public class AppSettings
     public float[] EqualizerBands { get; set; } = new float[10];
     public float PlaybackRate { get; set; } = 1.0f;
     public string DownloadFolder { get; set; } = DefaultDownloadFolder;
+    public string? MediaProxyAddress { get; set; }
+    public string? YouTubeRouteAddress { get; set; }
 
     public double? PlayerWindowLeft { get; set; }
     public double? PlayerWindowTop { get; set; }
@@ -48,16 +50,6 @@ public class AppSettings
     public long SpotifyTokenExpiresUnixMs { get; set; }
     public string? SpotifyUserId { get; set; }
     public string? SpotifyUserName { get; set; }
-
-    public bool VoiceAssistantEnabled { get; set; } = true;
-    public int VoiceAssistantVolume { get; set; } = 85;
-    public bool VoiceWakeWordEnabled { get; set; }
-    public string VoiceWakeWords { get; set; } = "омни, волна";
-    public bool VoiceTtsEnabled { get; set; } = true;
-    public string VoiceTtsVoiceName { get; set; } = "supertonic:F1";
-    public bool VoiceDuckMusic { get; set; } = true;
-    public bool VoiceHotkeyEnabled { get; set; } = true;
-    public int VoiceInputDeviceIndex { get; set; } = -1;
 
     public void Normalize()
     {
@@ -96,22 +88,10 @@ public class AppSettings
         PlaybackRate = Math.Clamp(float.IsNaN(PlaybackRate) ? 1.0f : PlaybackRate, 0.75f, 1.5f);
         if (string.IsNullOrWhiteSpace(DownloadFolder))
             DownloadFolder = DefaultDownloadFolder;
-
-        VoiceAssistantVolume = Math.Clamp(VoiceAssistantVolume, 0, 100);
-        VoiceWakeWords = (VoiceWakeWords ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(VoiceWakeWords))
-            VoiceWakeWords = "омни, волна";
-
-        var tts = (VoiceTtsVoiceName ?? "").Trim().ToUpperInvariant();
-        VoiceTtsVoiceName = tts switch
-        {
-            "SUPERTONIC:F2" => "supertonic:F2",
-            "SUPERTONIC:F3" => "supertonic:F3",
-            "SUPERTONIC:F4" => "supertonic:F4",
-            "SUPERTONIC:F5" => "supertonic:F5",
-            _ => "supertonic:F1"
-        };
-        VoiceInputDeviceIndex = Math.Max(-1, VoiceInputDeviceIndex);
+        MediaNetworkRoute.TryNormalizeProxyAddress(MediaProxyAddress, out var mediaProxy);
+        MediaProxyAddress = mediaProxy;
+        MediaNetworkRoute.TryNormalizeYouTubeRoute(YouTubeRouteAddress, out var youtubeRoute);
+        YouTubeRouteAddress = youtubeRoute;
     }
 }
 

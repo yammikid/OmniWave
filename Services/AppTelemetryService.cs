@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace DynamicIsland.Services;
 
-public sealed record TelemetrySample(long RamMb, double CpuPercent, double GpuPercent, int ProcessCount);
+public sealed record TelemetrySample(long RamMb, long PlayerRamMb, double CpuPercent, double GpuPercent, int ProcessCount);
 
 /// <summary>
 /// Точный замер ресурсов дерева процессов OmniWave (основной процесс + LibVLC + WebView2 + yt-dlp):
@@ -35,13 +35,8 @@ public sealed class AppTelemetryService : IDisposable
     private bool _pdhReady;
     private bool _pdhHasRateBaseline;
 
-    private TelemetrySample _lastSample = new(0, 0, 0, 1);
+    private TelemetrySample _lastSample = new(0, 0, 0, 0, 1);
     private volatile bool _disposed;
-
-    public TelemetrySample LastSample
-    {
-        get { lock (_lock) return _lastSample; }
-    }
 
     public void SetWebViewBrowserProcessId(uint pid)
     {
@@ -75,13 +70,14 @@ public sealed class AppTelemetryService : IDisposable
                 catch { }
             }
 
-            long totalRamBytes = MeasurePrivateRamBytes(pids, pdhCollected);
+            var (totalRamBytes, playerRamBytes) = MeasurePrivateRamBytes(pids, pdhCollected);
             long ramMb = Math.Max(1, totalRamBytes / (1024L * 1024L));
             double cpuPct = MeasureCpuPercent(pids);
             double gpuPct = MeasureGpuPercent(pids, pdhCollected);
 
             _lastSample = new TelemetrySample(
                 ramMb,
+                playerRamBytes / (1024L * 1024L),
                 Math.Round(cpuPct, 1),
                 Math.Round(gpuPct, 1),
                 pids.Count);
@@ -93,9 +89,6 @@ public sealed class AppTelemetryService : IDisposable
     {
         var result = new HashSet<int> { _rootPid };
         int wvPid = _webViewBrowserPid;
-        if (wvPid > 0)
-            result.Add(wvPid);
-
         IntPtr snap = IntPtr.Zero;
         try
         {
@@ -113,6 +106,9 @@ public sealed class AppTelemetryService : IDisposable
                     int ppid = unchecked((int)entry.th32ParentProcessID);
                     if (pid <= 0 || pid == ppid)
                         continue;
+
+                    if (pid == wvPid && string.Equals(entry.szExeFile, "msedgewebview2.exe", StringComparison.OrdinalIgnoreCase))
+                        result.Add(pid);
 
                     if (!childrenByParent.TryGetValue(ppid, out var list))
                     {
@@ -176,9 +172,10 @@ public sealed class AppTelemetryService : IDisposable
         }
     }
 
-    private long MeasurePrivateRamBytes(HashSet<int> pids, bool pdhCollected)
+    private (long Total, long Player) MeasurePrivateRamBytes(HashSet<int> pids, bool pdhCollected)
     {
         long totalBytes = 0;
+        long playerBytes = 0;
         var coveredPids = new HashSet<int>();
 
         if (pdhCollected && _pdhProcIdCounter != IntPtr.Zero && _pdhProcPrivWsCounter != IntPtr.Zero)
@@ -197,8 +194,11 @@ public sealed class AppTelemetryService : IDisposable
                 {
                     ReadPdhLargeArray(_pdhProcPrivWsCounter, (name, val) =>
                     {
-                        if (val > 0 && pidByInstance.TryGetValue(name, out int pid) && coveredPids.Add(pid))
+                        if (pidByInstance.TryGetValue(name, out int pid) && coveredPids.Add(pid))
+                        {
                             totalBytes += val;
+                            if (pid == _rootPid) playerBytes = val;
+                        }
                     });
                 }
             }
@@ -208,7 +208,9 @@ public sealed class AppTelemetryService : IDisposable
         foreach (int pid in pids)
         {
             if (coveredPids.Contains(pid)) continue;
-            totalBytes += ReadWin32ProcessMemoryFallback(pid);
+            long bytes = ReadWin32ProcessMemoryFallback(pid);
+            totalBytes += bytes;
+            if (pid == _rootPid) playerBytes = bytes;
         }
 
         if (totalBytes <= 0)
@@ -217,12 +219,12 @@ public sealed class AppTelemetryService : IDisposable
             {
                 using var self = Process.GetCurrentProcess();
                 self.Refresh();
-                totalBytes = Math.Max(self.PrivateMemorySize64, self.WorkingSet64);
+                totalBytes = playerBytes = Math.Min(self.PrivateMemorySize64, self.WorkingSet64);
             }
             catch { }
         }
 
-        return totalBytes;
+        return (totalBytes, playerBytes);
     }
 
     private static long ReadWin32ProcessMemoryFallback(int pid)
@@ -232,6 +234,10 @@ public sealed class AppTelemetryService : IDisposable
 
         try
         {
+            uint extendedSize = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX2>();
+            if (K32GetProcessMemoryInfo(hProc, out PROCESS_MEMORY_COUNTERS_EX2 ext, extendedSize))
+                return (long)ext.PrivateWorkingSetSize;
+
             var pmc = new PROCESS_MEMORY_COUNTERS_EX { cb = (uint)Marshal.SizeOf<PROCESS_MEMORY_COUNTERS_EX>() };
             if (K32GetProcessMemoryInfo(hProc, out pmc, pmc.cb))
             {
@@ -486,6 +492,14 @@ public sealed class AppTelemetryService : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_MEMORY_COUNTERS_EX2
+    {
+        public PROCESS_MEMORY_COUNTERS_EX Base;
+        public nuint PrivateWorkingSetSize;
+        public ulong SharedCommitUsage;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct PDH_FMT_COUNTERVALUE_ITEM_LARGE
     {
         public IntPtr szName;
@@ -526,6 +540,10 @@ public sealed class AppTelemetryService : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool K32GetProcessMemoryInfo(IntPtr Process, out PROCESS_MEMORY_COUNTERS_EX ppsmemCounters, uint cb);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool K32GetProcessMemoryInfo(IntPtr Process, out PROCESS_MEMORY_COUNTERS_EX2 ppsmemCounters, uint cb);
 
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
     private static extern int PdhOpenQueryW(string? szDataSource, IntPtr dwUserData, out IntPtr phQuery);

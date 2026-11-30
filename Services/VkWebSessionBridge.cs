@@ -13,6 +13,7 @@ namespace DynamicIsland.Services;
 /// </summary>
 public sealed class VkWebSessionBridge : IDisposable
 {
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(25);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string?>> _pending = new();
     private System.Threading.Timer? _idleTimer;
@@ -728,7 +729,7 @@ public sealed class VkWebSessionBridge : IDisposable
     {
         if (!_disposed && _initialized)
         {
-            try { _idleTimer?.Change(TimeSpan.FromSeconds(90), Timeout.InfiniteTimeSpan); } catch { }
+            try { _idleTimer?.Change(IdleTimeout, Timeout.InfiniteTimeSpan); } catch { }
         }
         _gate.Release();
     }

@@ -33,8 +33,8 @@ public class AudioPlayerService : IDisposable
 
     private static readonly TimeSpan StreamCacheTtl = TimeSpan.FromMinutes(25);
 
-    private readonly LibVLC _libVlc;
-    private readonly MediaPlayer _player;
+    private LibVLC? _libVlc;
+    private volatile MediaPlayer? _player;
     private readonly Dictionary<string, IMusicProvider> _providers;
     private readonly DownloadService _downloads;
     private readonly ConcurrentDictionary<string, (string Url, DateTime ExpiresUtc)> _streamUrlCache = new();
@@ -55,7 +55,6 @@ public class AudioPlayerService : IDisposable
     private List<TrackItem>? _unshuffledQueue;
     private int _currentIndex = -1;
     private int _softwareVolume = 80;
-    private bool _isDucked;
     private long _lastTimeMs;
     private long _cachedLengthMs;
     private RepeatMode _repeatMode = RepeatMode.Off;
@@ -64,8 +63,8 @@ public class AudioPlayerService : IDisposable
     public TrackItem? CurrentTrack { get; private set; }
     public bool IsYandexWaveActive { get; private set; }
     public bool IsVkMixActive { get; private set; }
-    public bool IsPlaying => _player.IsPlaying;
-    public bool IsActiveOrLoading => _player.IsPlaying || _isLoadingTrack;
+    public bool IsPlaying => _player?.IsPlaying == true;
+    public bool IsActiveOrLoading => IsPlaying || _isLoadingTrack;
     public int Volume => _softwareVolume;
     public long CurrentTimeMs => _lastTimeMs;
     public long TotalLengthMs => _cachedLengthMs;
@@ -105,44 +104,70 @@ public class AudioPlayerService : IDisposable
     {
         _providers = providers.ToDictionary(p => p.BrandKey, StringComparer.OrdinalIgnoreCase);
         _downloads = downloads;
+    }
 
-        var libvlcDir = Path.Combine(AppContext.BaseDirectory, "libvlc", "win-x64");
-        if (Directory.Exists(libvlcDir))
-            Core.Initialize(libvlcDir);
-        else
-            Core.Initialize();
+    private MediaPlayer EnsurePlaybackEngine()
+    {
+        lock (_fxLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_player != null) return _player;
 
-        _libVlc = new LibVLC(
-            "--no-video",
-            "--no-spu",
-            "--no-osd",
-            "--no-stats",
-            "--no-sub-autodetect-file",
-            "--no-snapshot-preview",
-            "--no-metadata-network-access",
-            "--no-lua",
-            "--no-media-library",
-            "--file-caching=300",
-            "--network-caching=800",
-            "--quiet",
-            "--aout=directsound");
-        _player = new MediaPlayer(_libVlc) { Volume = _softwareVolume };
-        ApplyAudioFxToPlayer();
+            var libvlcDir = Path.Combine(AppContext.BaseDirectory, "libvlc", "win-x64");
+            if (Directory.Exists(libvlcDir))
+                Core.Initialize(libvlcDir);
+            else
+                Core.Initialize();
 
+            var libVlc = new LibVLC(
+                "--no-video",
+                "--no-spu",
+                "--no-osd",
+                "--no-stats",
+                "--no-sub-autodetect-file",
+                "--no-snapshot-preview",
+                "--no-metadata-network-access",
+                "--no-lua",
+                "--no-media-library",
+                "--file-caching=300",
+                "--network-caching=800",
+                "--quiet",
+                "--aout=directsound");
+            MediaPlayer? player = null;
+            try
+            {
+                player = new MediaPlayer(libVlc);
+                AttachPlaybackEvents(player);
+            }
+            catch
+            {
+                player?.Dispose();
+                libVlc.Dispose();
+                throw;
+            }
+            _libVlc = libVlc;
+            _player = player;
+            ApplyAudioFxToPlayer();
+            return player;
+        }
+    }
+
+    private void AttachPlaybackEvents(MediaPlayer player)
+    {
         // Не вызываем методы/свойства MediaPlayer синхронно внутри нативных коллбэков LibVLC
-        _player.LengthChanged += (_, e) =>
+        player.LengthChanged += (_, e) =>
         {
             if (_disposed) return;
             if (e.Length > 0)
                 _cachedLengthMs = e.Length;
         };
-        _player.TimeChanged += (_, e) =>
+        player.TimeChanged += (_, e) =>
         {
             if (_disposed) return;
             _lastTimeMs = e.Time;
             PositionChanged?.Invoke(e.Time, _cachedLengthMs);
         };
-        _player.Playing += (_, _) =>
+        player.Playing += (_, _) =>
         {
             if (_disposed) return;
             long pending = Interlocked.Exchange(ref _pendingSeekMs, -1);
@@ -154,8 +179,8 @@ public class AudioPlayerService : IDisposable
                     if (_disposed) return;
                     try
                     {
-                        if (Math.Abs(_player.Time - pending) > 1500)
-                            _player.Time = pending;
+                        if (Math.Abs(player.Time - pending) > 1500)
+                            player.Time = pending;
                     }
                     catch { }
                 });
@@ -167,22 +192,36 @@ public class AudioPlayerService : IDisposable
                     ApplyAudioFxToPlayer();
             });
         };
-        _player.Paused += (_, _) =>
+        player.Paused += (_, _) =>
         {
             if (_disposed) return;
             SaveCurrentBrandState();
             PlaybackStateChanged?.Invoke(false);
         };
-        _player.Stopped += (_, _) =>
+        player.Stopped += (_, _) =>
         {
             if (!_disposed)
                 PlaybackStateChanged?.Invoke(false);
         };
-        _player.EndReached += (_, _) =>
+        player.EndReached += (_, _) =>
         {
             if (!_disposed)
                 _ = Task.Run(HandleEndReachedAsync);
         };
+        player.EncounteredError += (_, _) =>
+        {
+            if (_disposed || CurrentTrack is not { } track) return;
+            if (track.IsImportedFile)
+                StatusMessage?.Invoke("Не удалось воспроизвести аудиофайл");
+            else if (track.BrandKey is "youtube" or "soundcloud")
+                StatusMessage?.Invoke($"{track.Source}: не удалось прочитать аудиопоток. Проверьте подключение или прокси.");
+        };
+    }
+
+    public TrackItem? FindQueuedTrack(string key)
+    {
+        lock (_queueLock)
+            return _queue.Find(t => string.Equals(t.UniqueKey, key, StringComparison.OrdinalIgnoreCase));
     }
 
     public (List<TrackItem> Items, int CurrentIndex) GetQueueSnapshot()
@@ -814,10 +853,10 @@ public class AudioPlayerService : IDisposable
 
     public async Task PrevAsync()
     {
-        if (CurrentTrack != null && (_lastTimeMs > 4000 || _player.Time > 4000))
+        if (CurrentTrack != null && _player is { } player && (_lastTimeMs > 4000 || player.Time > 4000))
         {
             _lastTimeMs = 0;
-            _player.Time = 0;
+            player.Time = 0;
             PositionChanged?.Invoke(0, _cachedLengthMs);
             return;
         }
@@ -852,14 +891,25 @@ public class AudioPlayerService : IDisposable
         {
             // 1. Проверяем локальный скачанный файл в первую очередь для мгновенного офлайн-воспроизведения
             var localPath = _downloads.TryGetLocalFile(track);
-            if (!string.IsNullOrWhiteSpace(localPath) && File.Exists(localPath))
+            if (!string.IsNullOrWhiteSpace(localPath))
             {
+                var localPlayer = EnsurePlaybackEngine();
                 _currentMedia?.Dispose();
-                _currentMedia = new Media(_libVlc, localPath, FromType.FromPath);
-                _player.Play(_currentMedia);
+                _currentMedia = new Media(_libVlc!, localPath, FromType.FromPath);
+                localPlayer.Play(_currentMedia);
                 ApplyAudioFxToPlayer();
                 StatusMessage?.Invoke("Сохранено локально • Воспроизведение");
-                _ = Task.Run(PreResolveNextAsync);
+                if (!track.IsImportedFile)
+                    _ = Task.Run(PreResolveNextAsync);
+                return;
+            }
+
+            if (track.IsImportedFile)
+            {
+                _player?.Stop();
+                _currentMedia?.Dispose();
+                _currentMedia = null;
+                StatusMessage?.Invoke("Аудиофайл недоступен. Проверьте его расположение.");
                 return;
             }
 
@@ -884,6 +934,10 @@ public class AudioPlayerService : IDisposable
                 {
                     StatusMessage?.Invoke(sp.LastResolveError);
                 }
+                else if (track.BrandKey == "soundcloud")
+                {
+                    StatusMessage?.Invoke("SoundCloud: аудиопоток недоступен. Проверьте подключение или прокси в настройках.");
+                }
                 else
                 {
                     StatusMessage?.Invoke($"Не удалось получить поток с {track.Source}");
@@ -894,6 +948,7 @@ public class AudioPlayerService : IDisposable
             // Обновляем отображение (на случай вставки прямой ссылки и подтягивания метаданных)
             TrackChanged?.Invoke(track);
 
+            var streamPlayer = EnsurePlaybackEngine();
             _currentMedia?.Dispose();
             bool isLocalResolvedFile = File.Exists(streamUrl);
             bool isVkAudioHost = !isLocalResolvedFile &&
@@ -903,26 +958,17 @@ public class AudioPlayerService : IDisposable
                  streamUrl.Contains("vk.com", StringComparison.OrdinalIgnoreCase) ||
                  streamUrl.Contains("vk.ru", StringComparison.OrdinalIgnoreCase));
 
-            bool needsRelay = !isLocalResolvedFile &&
-                MediaStreamRelayService.HasRegisteredStreamHeaders(streamUrl);
-
-            if (needsRelay)
+            var streamOptions = isLocalResolvedFile ? null : MediaStreamRelayService.GetStreamOptions(streamUrl);
+            if (streamOptions != null)
             {
-                MediaStreamRelayService.TryGetStreamHeaders(streamUrl, out var regUa, out var regReferer);
-                if (isVkAudioHost)
-                {
-                    regUa ??= VkMusicProvider.KateMobileUserAgent;
-                    regReferer ??= "https://vk.com/";
-                }
-
-                var relayUrl = MediaStreamRelayService.CreateLocalMediaRelayUrl(streamUrl, regUa, regReferer);
-                _currentMedia = new Media(_libVlc, relayUrl, FromType.FromLocation);
+                var relayUrl = MediaStreamRelayService.CreateLocalMediaRelayUrl(streamUrl, streamOptions);
+                _currentMedia = new Media(_libVlc!, relayUrl, FromType.FromLocation);
             }
             else
             {
                 _currentMedia = isLocalResolvedFile
-                    ? new Media(_libVlc, streamUrl, FromType.FromPath)
-                    : new Media(_libVlc, streamUrl, FromType.FromLocation);
+                    ? new Media(_libVlc!, streamUrl, FromType.FromPath)
+                    : new Media(_libVlc!, streamUrl, FromType.FromLocation);
 
                 if (isVkAudioHost)
                 {
@@ -930,7 +976,7 @@ public class AudioPlayerService : IDisposable
                     _currentMedia.AddOption(":http-referrer=https://vk.com/");
                 }
             }
-            _player.Play(_currentMedia);
+            streamPlayer.Play(_currentMedia);
             ApplyAudioFxToPlayer();
             StatusMessage?.Invoke($"{track.Source} • Воспроизведение");
 
@@ -965,30 +1011,32 @@ public class AudioPlayerService : IDisposable
         {
             url = await provider.ResolveStreamUrlAsync(track, ct);
 
-            // Если YouTube через IP прокси заблокировал прямой поток (LOGIN_REQUIRED / 403),
-            // аккуратно ищем строгий верифицированный аналог (±3 с и совпадение артистов) на других источниках
+            // Ищем совпадающую версию трека, когда исходная площадка недоступна.
             if (string.IsNullOrWhiteSpace(url) &&
-                string.Equals(track.BrandKey, "youtube", StringComparison.OrdinalIgnoreCase) &&
+                track.BrandKey is "youtube" or "soundcloud" &&
                 !string.IsNullOrWhiteSpace(track.Title) &&
                 track.Duration > TimeSpan.Zero)
             {
                 var query = TrackMatcher.BuildSearchQuery(track.Artist, track.Title);
                 if (!string.IsNullOrWhiteSpace(query))
                 {
-                    foreach (var fallbackKey in new[] { "yandex", "vk", "soundcloud", "audius" })
+                    var alternateCatalog = track.BrandKey == "youtube" ? "soundcloud" : "youtube";
+                    foreach (var fallbackKey in new[] { "yandex", "vk", "audius", alternateCatalog })
                     {
                         if (ct.IsCancellationRequested) break;
                         if (!_providers.TryGetValue(fallbackKey, out var fb)) continue;
+                        using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        fallbackCts.CancelAfter(TimeSpan.FromSeconds(4));
                         try
                         {
-                            var candidates = await fb.SearchAsync(query, 6, ct);
+                            var candidates = await fb.SearchAsync(query, 6, fallbackCts.Token);
                             var best = TrackMatcher.PickBestMatch(track, candidates);
                             if (best == null) continue;
 
-                            var fbUrl = await fb.ResolveStreamUrlAsync(best, ct);
+                            var fbUrl = await fb.ResolveStreamUrlAsync(best, fallbackCts.Token);
                             if (!string.IsNullOrWhiteSpace(fbUrl))
                             {
-                                StatusMessage?.Invoke($"YouTube ограничил IP прокси • Запущено через {fb.Name}");
+                                StatusMessage?.Invoke($"{track.Source} недоступен · Играет версия с {fb.Name}");
                                 url = fbUrl;
                                 break;
                             }
@@ -1041,7 +1089,10 @@ public class AudioPlayerService : IDisposable
                         _streamUrlCache.TryRemove(k, out _);
                 }
             }
-            _streamUrlCache[track.UniqueKey] = (url, now.Add(StreamCacheTtl));
+            var cacheTtl = MediaStreamRelayService.GetStreamOptions(url) == null
+                ? StreamCacheTtl
+                : TimeSpan.FromMinutes(5);
+            _streamUrlCache[track.UniqueKey] = (url, now.Add(cacheTtl));
         }
 
         return url;
@@ -1068,7 +1119,7 @@ public class AudioPlayerService : IDisposable
                 nextTrack = _queue[nextIdx];
         }
 
-        if (nextTrack == null) return;
+        if (nextTrack == null || nextTrack.IsImportedFile) return;
         if (_downloads.TryGetLocalFile(nextTrack) != null) return;
 
         if (_streamUrlCache.TryGetValue(nextTrack.UniqueKey, out var cached) &&
@@ -1085,57 +1136,65 @@ public class AudioPlayerService : IDisposable
 
     public void TogglePause()
     {
-        if (CurrentTrack == null) return;
-        if (_player.IsPlaying) _player.Pause();
-        else _player.Play();
+        if (CurrentTrack == null || _player is not { } player) return;
+        if (player.IsPlaying) player.Pause();
+        else if (_currentMedia != null) player.Play();
     }
 
     public void Pause()
     {
-        if (_player.IsPlaying)
-            _player.Pause();
+        if (_player is { IsPlaying: true } player)
+            player.Pause();
     }
 
     public void Play()
     {
-        if (CurrentTrack != null && !_player.IsPlaying)
-            _player.Play();
+        if (CurrentTrack != null && _currentMedia != null && _player is { IsPlaying: false } player)
+            player.Play();
     }
 
     private void SeekInternalMs(long targetMs)
     {
-        long len = _player.Length > 0 ? _player.Length : _cachedLengthMs;
+        var player = _player;
+        long nativeLength = player?.Length ?? 0;
+        long len = nativeLength > 0 ? nativeLength : _cachedLengthMs;
         if (len <= 0) return;
 
         long clamped = Math.Clamp(targetMs, 0, len);
         _lastTimeMs = clamped;
+        if (player == null)
+        {
+            _pendingSeekMs = clamped;
+            PositionChanged?.Invoke(clamped, len);
+            return;
+        }
 
         bool appliedNow = false;
-        if (_player.Length > 0 && _player.IsSeekable)
+        if (player.Length > 0 && player.IsSeekable)
         {
             try
             {
-                _player.Time = clamped;
+                player.Time = clamped;
                 appliedNow = true;
             }
             catch { }
         }
 
-        if (!appliedNow && _player.IsSeekable)
+        if (!appliedNow && player.IsSeekable)
         {
             try
             {
-                _player.Position = Math.Clamp((float)((double)clamped / len), 0f, 1f);
+                player.Position = Math.Clamp((float)((double)clamped / len), 0f, 1f);
                 appliedNow = true;
             }
             catch { }
         }
 
-        if (!appliedNow && _player.Length > 0)
+        if (!appliedNow && player.Length > 0)
         {
             try
             {
-                _player.Time = clamped;
+                player.Time = clamped;
                 appliedNow = true;
             }
             catch { }
@@ -1143,7 +1202,7 @@ public class AudioPlayerService : IDisposable
 
         // Оставляем отложенный seek только если поток ещё не начал играть или на паузе;
         // при активном воспроизведении очищаем _pendingSeekMs, чтобы Pause -> Play не откатил позицию назад.
-        _pendingSeekMs = (!appliedNow || !_player.IsPlaying) ? clamped : -1;
+        _pendingSeekMs = (!appliedNow || !player.IsPlaying) ? clamped : -1;
 
         PositionChanged?.Invoke(clamped, len);
     }
@@ -1151,7 +1210,8 @@ public class AudioPlayerService : IDisposable
     public void SeekFraction(double fraction)
     {
         fraction = Math.Clamp(fraction, 0.0, 1.0);
-        long len = _player.Length > 0 ? _player.Length : _cachedLengthMs;
+        long nativeLength = _player?.Length ?? 0;
+        long len = nativeLength > 0 ? nativeLength : _cachedLengthMs;
         if (len > 0)
             SeekInternalMs((long)(len * fraction));
     }
@@ -1160,11 +1220,9 @@ public class AudioPlayerService : IDisposable
 
     public void SeekRelativeMs(long deltaMs)
     {
-        long len = _player.Length > 0 ? _player.Length : _cachedLengthMs;
-        if (len <= 0) return;
-
-        long playerTime = _player.Time;
-        long baseMs = _player.IsPlaying && playerTime >= 0
+        var player = _player;
+        long playerTime = player?.Time ?? -1;
+        long baseMs = player?.IsPlaying == true && playerTime >= 0
             ? playerTime
             : (_lastTimeMs >= 0 ? _lastTimeMs : Math.Max(0, playerTime));
         SeekInternalMs(baseMs + deltaMs);
@@ -1176,13 +1234,6 @@ public class AudioPlayerService : IDisposable
         _softwareVolume = clamped;
         ApplyAudioFxToPlayer();
         VolumeChanged?.Invoke(clamped);
-    }
-
-    public void SetDucking(bool ducked)
-    {
-        if (_isDucked == ducked) return;
-        _isDucked = ducked;
-        ApplyAudioFxToPlayer();
     }
 
     public void ApplyEqualizer(bool enabled, float preamp, float[] bands)
@@ -1204,23 +1255,18 @@ public class AudioPlayerService : IDisposable
     public void SetRate(float rate)
     {
         PlaybackRate = Math.Clamp(rate, 0.75f, 1.5f);
-        try { _player.SetRate(PlaybackRate); } catch { }
+        try { _player?.SetRate(PlaybackRate); } catch { }
     }
 
     private void ApplyAudioFxToPlayer()
     {
         lock (_fxLock)
         {
+            if (_player is not { } player || _disposed) return;
             try
             {
-                bool muted = _softwareVolume <= 0;
-                int effectiveVol = muted
-                    ? 0
-                    : (_isDucked
-                        ? Math.Min(_softwareVolume, Math.Max(8, (int)Math.Round(_softwareVolume * 0.20)))
-                        : _softwareVolume);
-                _player.Mute = muted;
-                _player.Volume = effectiveVol;
+                player.Mute = _softwareVolume == 0;
+                player.Volume = _softwareVolume;
 
                 if (EqualizerEnabled)
                 {
@@ -1230,14 +1276,14 @@ public class AudioPlayerService : IDisposable
                     {
                         _equalizer.SetAmp(Math.Clamp(EqualizerBands[i], -20f, 20f), i);
                     }
-                    _player.SetEqualizer(_equalizer);
+                    player.SetEqualizer(_equalizer);
                 }
                 else
                 {
-                    _player.UnsetEqualizer();
+                    player.UnsetEqualizer();
                 }
 
-                _player.SetRate(PlaybackRate);
+                player.SetRate(PlaybackRate);
             }
             catch { }
         }
@@ -1272,8 +1318,14 @@ public class AudioPlayerService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        MediaPlayer? player;
+        lock (_fxLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            player = _player;
+            _player = null;
+        }
 
         var lc = Interlocked.Exchange(ref _loadCts, null);
         if (lc != null) { try { lc.Cancel(); } catch { } try { lc.Dispose(); } catch { } }
@@ -1281,10 +1333,10 @@ public class AudioPlayerService : IDisposable
         if (pc != null) { try { pc.Cancel(); } catch { } try { pc.Dispose(); } catch { } }
 
         _streamUrlCache.Clear();
-        try { _player.Stop(); } catch { }
+        try { player?.Stop(); } catch { }
         try { _currentMedia?.Dispose(); } catch { }
         try { _equalizer?.Dispose(); } catch { }
-        try { _player.Dispose(); } catch { }
-        try { _libVlc.Dispose(); } catch { }
+        try { player?.Dispose(); } catch { }
+        try { _libVlc?.Dispose(); } catch { }
     }
 }

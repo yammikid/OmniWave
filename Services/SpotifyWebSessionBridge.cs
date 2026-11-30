@@ -15,6 +15,7 @@ namespace DynamicIsland.Services;
 /// </summary>
 public sealed class SpotifyWebSessionBridge : IDisposable
 {
+    private static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(25);
     internal const string TokenHookScript = @"(function() {
   if (window.__omniSpotifyHookInstalled) return;
   window.__omniSpotifyHookInstalled = true;
@@ -485,18 +486,18 @@ public sealed class SpotifyWebSessionBridge : IDisposable
 
         try
         {
-            var folderName = _isGuestProfile ? "WebView2SpotifyGuest" : "WebView2Spotify";
             var userDataFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                 "OmniWave",
-                folderName);
+                "WebView2Spotify");
             Directory.CreateDirectory(userDataFolder);
 
             _webView = new WebView2
             {
                 CreationProperties = new CoreWebView2CreationProperties
                 {
-                    UserDataFolder = userDataFolder
+                    UserDataFolder = userDataFolder,
+                    ProfileName = _isGuestProfile ? "Guest" : null
                 }
             };
 
@@ -1442,7 +1443,7 @@ public sealed class SpotifyWebSessionBridge : IDisposable
     {
         if (!_disposed && _initialized)
         {
-            try { _idleTimer?.Change(TimeSpan.FromSeconds(90), Timeout.InfiniteTimeSpan); } catch { }
+            try { _idleTimer?.Change(IdleTimeout, Timeout.InfiniteTimeSpan); } catch { }
         }
         _gate.Release();
     }

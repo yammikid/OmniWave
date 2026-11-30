@@ -630,49 +630,6 @@ public static class PlayerChromaCardHtml
       flex: 1;
       min-width: 0;
     }
-    .ow-mic-btn {
-      flex-shrink: 0;
-      border: 1px solid var(--ow-hairline);
-      background: var(--ow-bg-input);
-    }
-    .ow-mic-btn.is-wake {
-      color: #4ADE80;
-      border-color: rgba(34, 197, 94, 0.48);
-      background: rgba(34, 197, 94, 0.10);
-    }
-    .ow-mic-btn.is-listening {
-      color: rgb(var(--chroma-r), var(--chroma-g), var(--chroma-b));
-      border-color: rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.9);
-      background: rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.16);
-    }
-    .ow-mic-btn.is-disabled {
-      opacity: 0.42;
-    }
-    .ow-voice-strip {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      border-radius: 8px;
-      border: 1px solid rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.48);
-      background: #10131A;
-      padding: 5px 8px;
-    }
-    .ow-voice-bars {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      height: 14px;
-      flex-shrink: 0;
-    }
-    .ow-voice-bars span {
-      width: 2.5px;
-      height: 12px;
-      border-radius: 2px;
-      background: rgb(var(--chroma-r), var(--chroma-g), var(--chroma-b));
-      transform-origin: center;
-      transform: scaleY(0.24);
-      transition: transform 70ms linear;
-    }
     .ow-select {
       width: 100%;
       border-radius: 7px;
@@ -685,15 +642,6 @@ public static class PlayerChromaCardHtml
     }
     .ow-select:focus {
       border-color: rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.65);
-    }
-    .ow-alice-bar {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-      border-radius: 8px;
-      border: 1px solid rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.28);
-      background: #101218;
-      padding: 6px;
     }
     .ow-search-icon {
       position: absolute;
@@ -799,50 +747,6 @@ public static class PlayerChromaCardHtml
       align-items: center;
       gap: 5px;
     }
-    .ow-presets-box {
-      border-radius: 8px;
-      border: 1px solid var(--ow-hairline);
-      background: #13151B;
-      padding: 8px 9px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .ow-presets-cat {
-      font-size: 9.5px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--ow-text-muted);
-    }
-    .ow-preset-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 3px 8px;
-      border-radius: 999px;
-      background: var(--ow-bg-elevated);
-      border: 1px solid var(--ow-hairline);
-      color: #D1D5DB;
-      font-size: 10.5px;
-      line-height: 1.25;
-      transition: border-color var(--ow-t-micro), color var(--ow-t-micro), background-color var(--ow-t-micro);
-    }
-    .ow-preset-pill:hover {
-      border-color: rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.55);
-      background: rgba(var(--chroma-r), var(--chroma-g), var(--chroma-b), 0.12);
-      color: #FFFFFF;
-    }
-    .ow-preset-pill.is-hint {
-      border-style: dashed;
-      color: var(--ow-text-secondary);
-      cursor: default;
-    }
-    .ow-preset-pill.is-hint:hover {
-      border-color: var(--ow-hairline);
-      background: var(--ow-bg-elevated);
-      color: var(--ow-text-secondary);
-    }
-
     .ow-chip {
       display: inline-flex;
       align-items: center;
@@ -896,6 +800,12 @@ public static class PlayerChromaCardHtml
       cursor: pointer;
       transition: background-color var(--ow-t-micro);
     }
+    .ow-track-row,
+    .ow-pl-card {
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 38px;
+    }
+    #omniwave-app img { -webkit-user-drag: none; }
     .ow-track-row:hover { background: var(--ow-bg-hover); }
     .ow-track-row.is-current { background: rgba(255, 255, 255, 0.08); }
 
@@ -1553,7 +1463,6 @@ public static class PlayerChromaCardHtml
       let toastTimer = null;
       let searchDebounceTimer = null;
       let chromaDebounceTimer = null;
-      let voiceVolDebounceTimer = null;
 
       function sendToHost(type, payload) {
         try {
@@ -1574,7 +1483,8 @@ public static class PlayerChromaCardHtml
         bandcamp:     { id: 'bandcamp',     badge: 'Bandcamp',   fullName: 'Bandcamp',      color: '#1DA0C3', rgb: [29, 160, 195] },
         open_catalog: { id: 'open_catalog', badge: 'Archive',    fullName: 'Каталог',       color: '#22C55E', rgb: [34, 197, 94] },
         radio:        { id: 'radio',        badge: 'Радио',      fullName: 'Радио',         color: '#F59E0B', rgb: [245, 158, 11] },
-        web:          { id: 'web',          badge: 'URL',        fullName: 'Прямой поток',  color: '#22C55E', rgb: [34, 197, 94] }
+        web:          { id: 'web',          badge: 'URL',        fullName: 'Прямой поток',  color: '#22C55E', rgb: [34, 197, 94] },
+        local:        { id: 'local',        badge: 'Файлы',      fullName: 'С компьютера',  color: '#9CA3AF', rgb: [156, 163, 175] }
       };
 
       const FILTER_CHIPS = ['all', 'yandex', 'vk', 'spotify', 'soundcloud', 'youtube', 'radio'];
@@ -1611,7 +1521,6 @@ public static class PlayerChromaCardHtml
         eyeOff: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><path d="m2 2 20 20"/></svg>',
         folder: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2Z"/></svg>',
         external: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>',
-        mic: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg>',
         copy: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
       };
 
@@ -1681,6 +1590,7 @@ public static class PlayerChromaCardHtml
           ok: false,
           busy: false
         },
+        youtubeCheck: { text: '', ok: false, busy: false },
         update: {
           text: 'Нажмите «Проверить»',
           checkedOk: false,
@@ -1689,56 +1599,6 @@ public static class PlayerChromaCardHtml
           progress: 0
         },
         eq: { enabled: false, preset: 'Flat', preamp: 0, bands: [], rate: 1.0, presets: {} },
-        aliceBarOpen: false,
-        aliceInput: '',
-        pendingFocusAliceInput: false,
-        alice: {
-          speechPackAvailable: false,
-          listening: false,
-          lastQuery: '',
-          lastReply: ''
-        },
-        voice: {
-          state: 'notInstalled',
-          statusText: 'Установите модели распознавания',
-          liveTranscript: '',
-          lastCommand: '',
-          lastReply: '',
-          audioLevel: 0,
-          enabled: true,
-          volume: 85,
-          voskReady: false,
-          gigaAmReady: false,
-          neuralTtsReady: false,
-          downloadBusy: false,
-          downloadPercent: 0,
-          downloadStage: '',
-          downloadMb: 0,
-          downloadTotalMb: 0,
-          diskUsageMb: 0,
-          wakeWordEnabled: false,
-          wakeWords: 'омни, волна',
-          ttsEnabled: true,
-          ttsVoiceName: 'supertonic:F1',
-          duckMusic: true,
-          hotkeyEnabled: true,
-          inputDeviceIndex: -1,
-          sleepTimerMinutes: 0,
-          russianVoices: [],
-          inputDevices: []
-        },
-        voiceDraft: {
-          dirty: false,
-          enabled: true,
-          volume: 85,
-          wakeWordEnabled: false,
-          wakeWords: 'омни, волна',
-          ttsEnabled: true,
-          ttsVoiceName: 'supertonic:F1',
-          duckMusic: true,
-          hotkeyEnabled: true,
-          inputDeviceIndex: -1
-        },
         telemetry: { ramMb: 0, cpuPercent: 0, gpuPercent: 0, processCount: 1 },
         suspended: false
       };
@@ -1920,7 +1780,7 @@ public static class PlayerChromaCardHtml
       function coverMarkup() {
         const track = state.currentTrack;
         const src = state.coverDataUrl || (track && track.coverUrl) || '';
-        if (src) return '<img src="' + esc(src) + '" alt="" loading="eager" />';
+        if (src) return '<img src="' + esc(src) + '" alt="" draggable="false" />';
         return '<div class="ow-cover-placeholder">' + ICONS.note + '</div>';
       }
 
@@ -1957,7 +1817,7 @@ public static class PlayerChromaCardHtml
         const dlBusy = Boolean(track.isDownloading);
 
         const thumbInner = track.coverUrl
-          ? '<img src="' + esc(track.coverUrl) + '" alt="" loading="lazy" />'
+          ? '<img src="' + esc(track.coverUrl) + '" alt="" draggable="false" loading="lazy" decoding="async" />'
           : ICONS.note;
 
         let variantsHtml = '';
@@ -1990,7 +1850,7 @@ public static class PlayerChromaCardHtml
               '<div class="ow-row-title truncate">' + esc(track.title) + '</div>' +
               '<div class="ow-row-sub">' +
                 '<span class="ow-dot" style="background:' + src.color + '" title="' + esc(track.source || src.fullName) + '"></span>' +
-                '<span class="truncate">' + esc(track.artist) + '</span>' +
+                '<span class="truncate">' + esc(track.artist || (track.brandKey === 'local' ? track.source : '')) + '</span>' +
               '</div>' +
               variantsHtml +
             '</div>' +
@@ -2004,7 +1864,7 @@ public static class PlayerChromaCardHtml
                 : '') +
               '<button data-fav-key="' + esc(key) + '" class="ow-icon-btn ' + (fav ? 'is-liked' : '') + '" title="' + (fav ? 'Убрать из избранного' : 'В избранное') + '">' + (fav ? ICONS.heartOn : ICONS.heartOff) + '</button>' +
               '<button data-add-queue="' + esc(key) + '" class="ow-icon-btn" title="Добавить в очередь">' + ICONS.plus + '</button>' +
-              '<button data-dl-key="' + esc(key) + '" class="ow-icon-btn ' + (dl ? 'is-downloaded' : '') + '" title="' + (dl ? 'Показать файл' : (dlBusy ? 'Скачивание...' : 'Скачать')) + '">' + (dl ? ICONS.check : ICONS.download) + '</button>' +
+              '<button data-dl-key="' + esc(key) + '" class="ow-icon-btn ' + (dl ? 'is-downloaded' : '') + '" title="' + (dl || track.brandKey === 'local' ? 'Показать файл' : (dlBusy ? 'Скачивание...' : 'Скачать')) + '">' + (dl ? ICONS.check : (track.brandKey === 'local' ? ICONS.folder : ICONS.download)) + '</button>' +
               (playlistId
                 ? '<button data-pl-rem-key="' + esc(key) + '" data-playlist-id="' + esc(playlistId) + '" class="ow-icon-btn is-danger" title="Удалить из плейлиста">' + ICONS.close + '</button>'
                 : '') +
@@ -2015,58 +1875,7 @@ public static class PlayerChromaCardHtml
       /* ======================================================================
          TAB BODIES: SEARCH, QUEUE, FAVORITES/PLAYLISTS, SETTINGS/BRIDGE
          ====================================================================== */
-      function getVoiceMicMeta() {
-        const v = state.voice || {};
-        const al = state.alice || {};
-        if (v.enabled === false || v.state === 'disabled') {
-          return {
-            active: false,
-            wake: false,
-            disabled: true,
-            cls: 'is-disabled',
-            title: 'Голосовой помощник выключен (нажмите, чтобы открыть настройки)'
-          };
-        }
-        const active = al.listening || v.state === 'commandListening' || v.state === 'processing' || v.state === 'speaking';
-        const wake = !active && v.state === 'wakeListening';
-        const cls = active ? 'is-listening' : (wake ? 'is-wake' : '');
-        const title = v.statusText
-          ? ('Голосовой помощник: ' + v.statusText)
-          : 'Голосовой помощник (Alt+V)';
-        return { active, wake, disabled: false, cls, title };
-      }
-
-      function buildVoiceStripHTML() {
-        const v = state.voice || {};
-        const isActive = v.state === 'commandListening' || v.state === 'processing' || v.state === 'speaking';
-        if (!isActive) return '';
-        const text = v.liveTranscript || v.statusText || 'Слушаю...';
-        const lvl = Math.max(0.2, Math.min(1, Number(v.audioLevel || 0)));
-        const scales = [0.65, 1.0, 0.82, 0.95, 0.6].map(k => Math.max(0.22, Math.min(1.0, lvl * k)).toFixed(2));
-        return '<div class="ow-voice-strip" data-role="voice-strip">' +
-          '<div class="ow-voice-bars" data-role="voice-bars">' +
-            scales.map(s => '<span style="transform:scaleY(' + s + ')"></span>').join('') +
-          '</div>' +
-          '<span data-role="voice-live-text" class="truncate" style="flex:1;min-width:0;font-size:11.5px;color:#F3F4F6">' + esc(text) + '</span>' +
-          '<button data-action="voice-cancel" class="ow-icon-btn" style="width:20px;height:20px" title="Остановить">' + ICONS.close + '</button>' +
-        '</div>';
-      }
-
       function buildSearchHeaderHTML() {
-        const mic = getVoiceMicMeta();
-        const aliceBar = state.aliceBarOpen
-          ? '<div class="ow-alice-bar">' +
-              '<div class="ow-input-row">' +
-                '<input id="ow-alice-cmd-input" data-role="alice-cmd-input" type="text" value="' + esc(state.aliceInput) + '" placeholder="Команда помощнику: включи Кино / тише / моя волна..." class="ow-input" />' +
-                '<button data-action="alice-run" class="ow-badge-btn is-ok" title="Выполнить команду">▶</button>' +
-                '<button data-action="close-alice-bar" class="ow-icon-btn" style="width:22px;height:22px" title="Скрыть">' + ICONS.close + '</button>' +
-              '</div>' +
-              (state.alice.lastReply
-                ? '<div data-role="alice-bar-reply" class="ow-status-line truncate">' + esc(state.alice.lastReply) + '</div>'
-                : '<div data-role="alice-bar-reply" class="ow-status-line truncate" style="display:none"></div>') +
-            '</div>'
-          : '';
-
         return '<div class="ow-search-header">' +
           '<div class="ow-search-row">' +
             '<div class="ow-search-box">' +
@@ -2075,11 +1884,8 @@ public static class PlayerChromaCardHtml
               '<button data-action="clear-search-input" class="ow-clear-input-btn" style="display:' + (state.searchQuery ? 'flex' : 'none') + '" title="Очистить">' + ICONS.close + '</button>' +
               '<kbd class="ow-kbd-hint ow-mono" style="display:' + (state.searchQuery ? 'none' : 'inline-block') + '">/</kbd>' +
             '</div>' +
-            '<button data-action="alice-voice" data-role="mic-btn" class="ow-icon-btn sz-28 ow-mic-btn ' + mic.cls + '" title="' + esc(mic.title) + '">' + ICONS.mic + '</button>' +
-            '<button data-action="toggle-alice-bar" class="ow-icon-btn sz-28 ow-mic-btn ' + (state.aliceBarOpen ? 'is-active' : '') + '" title="Текстовые команды помощника">' + ICONS.sparkle + '</button>' +
+            '<button data-action="import-audio" class="ow-badge-btn" title="Добавить аудиофайлы с компьютера">+ Файлы</button>' +
           '</div>' +
-          buildVoiceStripHTML() +
-          aliceBar +
           '<div class="ow-chips-scroller" data-chips-scroller="search">' +
             '<button type="button" data-chips-nav="-1" class="ow-chips-nav is-left is-hidden" title="Листать влево">‹</button>' +
             '<div class="ow-chips-row" data-chips-row="search">' +
@@ -2135,7 +1941,7 @@ public static class PlayerChromaCardHtml
         if (curTrack) {
           const src = getSourceMeta(curTrack.brandKey);
           const thumb = curTrack.coverUrl
-            ? '<img src="' + esc(curTrack.coverUrl) + '" alt="" />'
+            ? '<img src="' + esc(curTrack.coverUrl) + '" alt="" draggable="false" />'
             : ICONS.note;
           nowHtml =
             '<div>' +
@@ -2170,7 +1976,7 @@ public static class PlayerChromaCardHtml
                   items.map((tr, idx) => {
                     const isCur = idx === curIdx;
                     const src = getSourceMeta(tr.brandKey);
-                    const thumb = tr.coverUrl ? '<img src="' + esc(tr.coverUrl) + '" alt="" loading="lazy" />' : ICONS.note;
+                    const thumb = tr.coverUrl ? '<img src="' + esc(tr.coverUrl) + '" alt="" draggable="false" loading="lazy" decoding="async" />' : ICONS.note;
                     return '<div data-queue-play="' + idx + '" draggable="true" data-drag-kind="queue" data-drag-index="' + idx + '" class="ow-track-row ' + (isCur ? 'is-current' : '') + '">' +
                       '<div class="ow-row-thumb">' + thumb +
                         (isCur ? '<span class="ow-row-eq-overlay"><span class="' + eqClass() + '"><span></span><span></span><span></span></span></span>' : '') +
@@ -2206,7 +2012,7 @@ public static class PlayerChromaCardHtml
             '<div class="ow-chips-scroller" data-chips-scroller="fav">' +
               '<button type="button" data-chips-nav="-1" class="ow-chips-nav is-left is-hidden" title="Листать влево">‹</button>' +
               '<div class="ow-chips-row" data-chips-row="fav">' +
-                ['all', 'yandex', 'vk', 'spotify', 'soundcloud', 'youtube'].map(fid => {
+                ['all', 'yandex', 'vk', 'spotify', 'soundcloud', 'youtube', 'local'].map(fid => {
                   const s = SOURCES[fid];
                   const act = state.favFilter === fid;
                   return '<button data-fav-src="' + fid + '" class="ow-chip ' + (act ? 'is-active' : '') + '">' +
@@ -2228,6 +2034,7 @@ public static class PlayerChromaCardHtml
               '<input id="ow-new-pl-input" type="text" placeholder="Новый плейлист..." class="ow-pl-input" />' +
               '<button data-action="pl-create" class="ow-badge-btn" title="Создать">+</button>' +
               '<button data-action="pl-sync" class="ow-badge-btn" title="Синхронизировать с аккаунтами">↻ Синхр.</button>' +
+              '<button data-action="import-audio" class="ow-badge-btn" title="Добавить аудиофайлы с компьютера">+ Файлы</button>' +
             '</div>';
         }
         html += '</div>';
@@ -2236,16 +2043,14 @@ public static class PlayerChromaCardHtml
 
       function buildFavoritesBodyHTML() {
         if (state.favSubTab === 'tracks') {
-          const list = (state.favorites || []).filter(t => state.favFilter === 'all' || (t.brandKey || '').toLowerCase() === state.favFilter);
-          if (list.length === 0) {
+          const rows = state.favorites.map((track, idx) =>
+            state.favFilter === 'all' || (track.brandKey || '').toLowerCase() === state.favFilter
+              ? renderTrackRow(track, 'favorites', idx, null) : ''
+          ).join('');
+          if (!rows) {
             return '<div class="ow-empty">Нет избранных треков в выбранном фильтре</div>';
           }
-          return '<div class="ow-track-list">' +
-            list.map(tr => {
-              const origIdx = state.favorites.findIndex(x => x.uniqueKey === tr.uniqueKey);
-              return renderTrackRow(tr, 'favorites', origIdx, null);
-            }).join('') +
-          '</div>';
+          return '<div class="ow-track-list">' + rows + '</div>';
         }
 
         if (state.openedPlaylistId) {
@@ -2257,6 +2062,7 @@ public static class PlayerChromaCardHtml
             return '<div class="ow-stack">' +
               '<div class="ow-section-head">' +
                 '<button data-action="pl-back" class="ow-link-btn accent">← К плейлистам</button>' +
+                (pl.isComputerFiles ? '<button data-action="import-audio" class="ow-badge-btn" title="Добавить ещё аудиофайлы">+ Файлы</button>' : '') +
                 '<button data-pl-play="' + esc(pl.id) + '" class="ow-badge-btn is-ok">▶ Включить</button>' +
               '</div>' +
               '<div style="font-size:13px;font-weight:600;color:#FFFFFF" class="truncate">' + esc(pl.name) + ' · <span style="color:var(--ow-text-secondary);font-weight:400">' + esc(pl.countText || (tracks.length + ' треков')) + '</span></div>' +
@@ -2276,7 +2082,7 @@ public static class PlayerChromaCardHtml
         return '<div class="ow-stack" style="gap:6px">' +
           state.playlists.map(pl => {
             const brandCol = pl.showPlatformBadge ? pl.platformBadgeColor : 'var(--ow-text-secondary)';
-            const thumb = pl.coverUrl ? '<img src="' + esc(pl.coverUrl) + '" alt="" loading="lazy" />' : ICONS.note;
+            const thumb = pl.coverUrl ? '<img src="' + esc(pl.coverUrl) + '" alt="" draggable="false" loading="lazy" decoding="async" />' : ICONS.note;
             return '<div data-pl-open="' + esc(pl.id) + '" draggable="true" data-drag-kind="playlists" data-drag-key="' + esc(pl.id) + '" data-drag-pinned="' + (pl.isPinned ? 'true' : 'false') + '" class="ow-pl-card ' + (pl.isPinned ? 'is-pinned' : '') + '">' +
               '<div class="ow-row-thumb">' + thumb + '</div>' +
               '<div class="ow-row-meta">' +
@@ -2309,23 +2115,6 @@ public static class PlayerChromaCardHtml
         if (!el) return false;
         const tag = (el.tagName || '').toUpperCase();
         return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      }
-
-      function syncVoiceDraftFromServer(force) {
-        const v = state.voice || {};
-        if (!force && state.voiceDraft.dirty) return;
-        state.voiceDraft = {
-          dirty: false,
-          enabled: v.enabled !== false,
-          volume: typeof v.volume === 'number' ? v.volume : 85,
-          wakeWordEnabled: Boolean(v.wakeWordEnabled),
-          wakeWords: v.wakeWords || 'омни, волна',
-          ttsEnabled: v.ttsEnabled !== false,
-          ttsVoiceName: v.ttsVoiceName || 'supertonic:F1',
-          duckMusic: v.duckMusic !== false,
-          hotkeyEnabled: v.hotkeyEnabled !== false,
-          inputDeviceIndex: typeof v.inputDeviceIndex === 'number' ? v.inputDeviceIndex : -1
-        };
       }
 
       function scrollElementIntoViewSoon(selector) {
@@ -2399,16 +2188,6 @@ public static class PlayerChromaCardHtml
         const acc = state.accounts;
         const ws = state.windowSettings;
         const eq = state.eq || { enabled: false, preset: 'Flat', rate: 1.0, presets: {} };
-        const al = state.alice || {};
-        const vc = state.voice || {};
-        const vd = state.voiceDraft || {};
-        const ruVoices = Array.isArray(vc.russianVoices) ? vc.russianVoices : [];
-        const activeTtsVoice = (vd.ttsVoiceName && vd.ttsVoiceName.startsWith('supertonic:'))
-          ? vd.ttsVoiceName
-          : (ruVoices[0] ? ruVoices[0].id : 'supertonic:F1');
-        const micDevs = Array.isArray(vc.inputDevices) && vc.inputDevices.length > 0
-          ? vc.inputDevices
-          : [{ index: -1, name: 'Микрофон по умолчанию' }];
         const yt = state.ytDlp || {};
         const up = state.update || {};
         const ap = state.authPanel || {};
@@ -2500,154 +2279,6 @@ public static class PlayerChromaCardHtml
             '<button data-action="pl-sync" class="ow-btn-secondary">↻ Синхронизировать все плейлисты</button>' +
           '</div>' +
 
-          /* 2. Голосовой помощник (Sber GigaAM v3 + Wake Vosk + Supertonic 3) */
-          '<div class="ow-card-block" data-section="alice">' +
-            '<div class="ow-section-head" style="margin-bottom:0">' +
-              '<span class="ow-section-label">Голосовой помощник</span>' +
-              '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0">' +
-                (vd.enabled === false
-                  ? '<span class="ow-badge-btn" style="cursor:default">Выкл.</span>'
-                  : (vc.diskUsageMb > 0 ? '<span class="ow-mono" style="font-size:10px;color:var(--ow-text-muted)">' + vc.diskUsageMb + ' МБ</span>' : '')) +
-                '<button data-setting-toggle="voiceAssistantEnabled" role="switch" aria-checked="' + (vd.enabled !== false ? 'true' : 'false') + '" class="ow-switch" title="Включить / полностью отключить голосового помощника"></button>' +
-              '</div>' +
-            '</div>' +
-
-            '<div class="ow-chips-wrap">' +
-              '<span class="ow-badge-btn ' + (vc.gigaAmReady ? 'is-ok' : '') + '" style="cursor:default">' + (vc.gigaAmReady ? '✓ GigaAM v3' : 'GigaAM v3: нет') + '</span>' +
-              '<span class="ow-badge-btn ' + (vc.voskReady ? 'is-ok' : '') + '" style="cursor:default">' + (vc.voskReady ? '✓ Wake (Vosk)' : 'Wake: нет') + '</span>' +
-              '<span class="ow-badge-btn ' + (vc.neuralTtsReady ? 'is-ok' : '') + '" style="cursor:default">' + (vc.neuralTtsReady ? '✓ Нейро-голос' : 'Голос: нет') + '</span>' +
-            '</div>' +
-
-            (vc.downloadBusy
-              ? '<div style="display:flex;flex-direction:column;gap:5px">' +
-                  '<div class="ow-setting-row">' +
-                    '<span data-role="voice-dl-stage" class="ow-status-line is-warn truncate">' + esc(vc.downloadStage || 'Загрузка...') + '</span>' +
-                    '<span data-role="voice-dl-pct" class="ow-mono" style="font-size:10.5px;color:#E5E7EB">' + (vc.downloadPercent || 0) + '%</span>' +
-                  '</div>' +
-                  '<div class="ow-progress-bar"><div data-role="voice-dl-fill" class="ow-progress-fill" style="width:' + Math.max(0, Math.min(100, vc.downloadPercent || 0)) + '%"></div></div>' +
-                  '<button data-action="voice-cancel-install" class="ow-btn-secondary">Отмена загрузки</button>' +
-                '</div>'
-              : ((!vc.voskReady && !vc.gigaAmReady && !vc.neuralTtsReady)
-                  ? '<div style="display:flex;flex-direction:column;gap:6px">' +
-                      '<button data-action="voice-install-hybrid" class="ow-btn-secondary" style="border-color:rgba(var(--chroma-r),var(--chroma-g),var(--chroma-b),0.55);color:#FFFFFF">Установить всё (GigaAM v3 + Wake + Голос)</button>' +
-                      '<div class="ow-btn-grid">' +
-                        '<button data-action="voice-install-gigaam" class="ow-btn-secondary">GigaAM v3 (214 МБ)</button>' +
-                        '<button data-action="voice-install-tts" class="ow-btn-secondary">Нейро-голос (женский)</button>' +
-                      '</div>' +
-                    '</div>'
-                  : ((!vc.voskReady || !vc.gigaAmReady || !vc.neuralTtsReady)
-                      ? '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
-                          (!vc.gigaAmReady ? '<button data-action="voice-install-gigaam" class="ow-btn-secondary" style="flex:1;min-width:155px;border-color:rgba(var(--chroma-r),var(--chroma-g),var(--chroma-b),0.55);color:#FFFFFF">Скачать GigaAM v3 (214 МБ)</button>' : '') +
-                          (!vc.voskReady ? '<button data-action="voice-install-vosk" class="ow-btn-secondary" style="flex:1;min-width:120px">Докачать Wake (Vosk)</button>' : '') +
-                          (!vc.neuralTtsReady ? '<button data-action="voice-install-tts" class="ow-btn-secondary" style="flex:1;min-width:140px">Скачать нейро-голос</button>' : '') +
-                          '<button data-action="voice-delete-models" class="ow-btn-secondary" style="flex:0 0 auto;padding:6px 10px">Удалить</button>' +
-                        '</div>'
-                      : '<div class="ow-setting-row">' +
-                          '<span class="ow-status-line ' + (vd.enabled === false ? '' : 'is-ok') + ' truncate">' + esc(vd.enabled === false ? 'Помощник выключен — микрофон и модели не используются' : (vc.statusText || 'Готов')) + '</span>' +
-                          '<button data-action="voice-delete-models" class="ow-badge-btn">Удалить</button>' +
-                        '</div>'))) +
-
-            (vd.enabled === false && (!vc.voskReady || !vc.gigaAmReady || !vc.neuralTtsReady) && (vc.voskReady || vc.gigaAmReady || vc.neuralTtsReady)
-              ? '<div class="ow-status-line">Помощник выключен — микрофон, модели и Alt+V не используются</div>'
-              : '') +
-
-            buildVoiceStripHTML() +
-
-            '<div style="' + (vd.enabled === false ? 'opacity:0.42;pointer-events:none;' : '') + 'display:flex;flex-direction:column;gap:8px">' +
-              renderToggleRow('voiceWakeWordEnabled', 'Слушать ключевое слово в фоне', Boolean(vd.wakeWordEnabled)) +
-              '<div class="ow-input-row">' +
-                '<div style="flex:1;min-width:0">' +
-                  '<div class="ow-field-label">Имена активации (через запятую)</div>' +
-                  '<input data-voice-field="wakeWords" type="text" value="' + esc(vd.wakeWords || 'омни, волна') + '" placeholder="омни, волна" class="ow-input" />' +
-                '</div>' +
-                '<div style="padding-top:15px">' +
-                  '<button data-action="voice-save" class="ow-badge-btn is-ok">Сохранить</button>' +
-                '</div>' +
-              '</div>' +
-
-              '<div style="display:flex;flex-direction:column;gap:6px">' +
-                '<div class="ow-setting-row">' +
-                  '<span style="font-size:12px;color:#E5E7EB">Голосовые ответы (Supertonic 3)</span>' +
-                  '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0">' +
-                    '<button data-action="voice-test-tts" class="ow-badge-btn">Тест</button>' +
-                    '<button data-setting-toggle="voiceTtsEnabled" role="switch" aria-checked="' + (vd.ttsEnabled !== false ? 'true' : 'false') + '" class="ow-switch" title="Голосовые ответы (Supertonic 3)"></button>' +
-                  '</div>' +
-                '</div>' +
-                '<div class="ow-chips-wrap">' +
-                  ruVoices.map(rv => {
-                    const vVal = rv.id || 'supertonic:F1';
-                    return '<button data-tts-voice="' + esc(vVal) + '" class="ow-chip ' + (activeTtsVoice === vVal ? 'is-active' : '') + '">' + esc(rv.shortName) + '</button>';
-                  }).join('') +
-                '</div>' +
-              '</div>' +
-
-              '<div style="display:flex;flex-direction:column;gap:4px">' +
-                '<div class="ow-setting-row">' +
-                  '<span style="font-size:12px;color:#E5E7EB">Громкость помощника</span>' +
-                  '<span data-role="voice-vol-label" class="ow-mono" style="font-size:11px;color:var(--ow-text-secondary)">' + (typeof vd.volume === 'number' ? vd.volume : 85) + '%</span>' +
-                '</div>' +
-                '<input data-role="voice-vol-slider" type="range" min="0" max="100" step="5" value="' + (typeof vd.volume === 'number' ? vd.volume : 85) + '" class="ow-slider w-full" aria-label="Громкость помощника" />' +
-              '</div>' +
-
-              renderToggleRow('voiceDuckMusic', 'Приглушать музыку во время речи', vd.duckMusic !== false) +
-              renderToggleRow('voiceHotkeyEnabled', 'Глобальный хоткей Alt + V', vd.hotkeyEnabled !== false) +
-
-              '<div>' +
-                '<div class="ow-field-label">Микрофон</div>' +
-                '<select data-voice-select="device" class="ow-select">' +
-                  micDevs.map(d =>
-                    '<option value="' + d.index + '"' + (Number(vd.inputDeviceIndex) === Number(d.index) ? ' selected' : '') + '>' + esc(d.name) + '</option>'
-                  ).join('') +
-                '</select>' +
-              '</div>' +
-            '</div>' +
-
-            (vc.sleepTimerMinutes > 0
-              ? '<div class="ow-status-line is-warn">⏱ Таймер сна активен: ~' + vc.sleepTimerMinutes + ' мин</div>'
-              : '') +
-
-            '<div class="ow-presets-box">' +
-              '<div class="ow-setting-row">' +
-                '<span class="ow-section-label" style="font-size:10px">Пресеты команд</span>' +
-                '<span style="font-size:9.5px;color:var(--ow-text-muted)">нажмите или скажите</span>' +
-              '</div>' +
-              '<div class="ow-presets-cat">Музыка и потоки</div>' +
-              '<div class="ow-chips-wrap">' +
-                '<span class="ow-preset-pill is-hint">Включи [трек / артиста]</span>' +
-                '<span class="ow-preset-pill is-hint">Плейлист [название]</span>' +
-                '<span class="ow-preset-pill is-hint">Радио [станция]</span>' +
-                '<button type="button" data-voice-preset="моя волна" class="ow-preset-pill">Моя волна</button>' +
-                '<button type="button" data-voice-preset="вк микс" class="ow-preset-pill">VK Микс</button>' +
-                '<button type="button" data-voice-preset="включи избранное" class="ow-preset-pill">Избранное</button>' +
-                '<button type="button" data-voice-preset="перемешай избранное" class="ow-preset-pill">Перемешай избранное</button>' +
-              '</div>' +
-              '<div class="ow-presets-cat">Плеер</div>' +
-              '<div class="ow-chips-wrap">' +
-                '<button type="button" data-voice-preset="пауза" class="ow-preset-pill">Пауза</button>' +
-                '<button type="button" data-voice-preset="продолжи" class="ow-preset-pill">Продолжи</button>' +
-                '<button type="button" data-voice-preset="следующий" class="ow-preset-pill">Следующий</button>' +
-                '<button type="button" data-voice-preset="предыдущий" class="ow-preset-pill">Предыдущий</button>' +
-                '<button type="button" data-voice-preset="перемешай" class="ow-preset-pill">Перемешай</button>' +
-                '<button type="button" data-voice-preset="повтор трека" class="ow-preset-pill">Повтор трека</button>' +
-                '<button type="button" data-voice-preset="лайк" class="ow-preset-pill">Лайк</button>' +
-                '<button type="button" data-voice-preset="что играет" class="ow-preset-pill">Что играет</button>' +
-              '</div>' +
-              '<div class="ow-presets-cat">Звук, таймер и окно</div>' +
-              '<div class="ow-chips-wrap">' +
-                '<button type="button" data-voice-preset="громче" class="ow-preset-pill">Громче</button>' +
-                '<button type="button" data-voice-preset="тише" class="ow-preset-pill">Тише</button>' +
-                '<button type="button" data-voice-preset="громкость 50" class="ow-preset-pill">Громкость 50</button>' +
-                '<button type="button" data-voice-preset="без звука" class="ow-preset-pill">Без звука</button>' +
-                '<button type="button" data-voice-preset="перемотай вперед 30 сек" class="ow-preset-pill">+30 сек</button>' +
-                '<button type="button" data-voice-preset="таймер 20 мин" class="ow-preset-pill">Таймер 20 мин</button>' +
-                '<button type="button" data-voice-preset="отмени таймер" class="ow-preset-pill">Отмени таймер</button>' +
-                '<button type="button" data-voice-preset="компактный режим" class="ow-preset-pill">Компактный режим</button>' +
-                '<button type="button" data-voice-preset="сверни в трей" class="ow-preset-pill">Сверни в трей</button>' +
-              '</div>' +
-            '</div>' +
-            '<div data-role="alice-reply" class="ow-status-line" style="display:' + (al.lastReply ? 'block' : 'none') + '">' + esc(al.lastReply || '') + '</div>' +
-          '</div>' +
-
           /* 3. Внешний вид (Chroma Card) */
           '<div class="ow-card-block">' +
             '<div class="ow-section-label">Внешний вид (Chroma Card)</div>' +
@@ -2716,6 +2347,26 @@ public static class PlayerChromaCardHtml
                 '<button data-action="dl-open" class="ow-icon-btn sz-26" title="Открыть папку">' + ICONS.folder + '</button>' +
               '</div>' +
             '</div>' +
+            '<div>' +
+              '<label for="ow-media-proxy" class="ow-field-label">Прокси для YouTube и SoundCloud</label>' +
+              '<div class="ow-input-row">' +
+                '<input id="ow-media-proxy" data-role="media-proxy-input" type="text" value="' + esc(ws.mediaProxyAddress || '') + '" placeholder="socks5://127.0.0.1:1080" class="ow-input" spellcheck="false" />' +
+                '<button data-action="save-media-proxy" class="ow-badge-btn">Сохранить</button>' +
+              '</div>' +
+              '<div class="ow-status-line">Пустое поле использует системные настройки. Изменения действуют после перезапуска.</div>' +
+            '</div>' +
+            '<div>' +
+              '<label for="ow-youtube-route" class="ow-field-label">Маршрут только для YouTube</label>' +
+              '<div class="ow-input-row">' +
+                '<input id="ow-youtube-route" data-role="youtube-route-input" type="text" value="' + esc(ws.youtubeRouteAddress || '') + '" placeholder="ssh://пользователь@сервер:22" class="ow-input" spellcheck="false" />' +
+                '<button data-action="save-youtube-route" class="ow-badge-btn">Сохранить</button>' +
+              '</div>' +
+              '<div class="ow-input-row">' +
+                '<button data-action="use-local-warp" class="ow-badge-btn" title="Подставить адрес уже запущенного WARP в режиме локального прокси">Локальный WARP</button>' +
+                '<button data-action="check-youtube-route" class="ow-badge-btn"' + (state.youtubeCheck.busy ? ' disabled' : '') + '>Проверить YouTube</button>' +
+              '</div>' +
+              '<div data-role="youtube-check-status" role="status" class="ow-status-line ' + (state.youtubeCheck.ok ? 'is-ok' : '') + '">' + esc(state.youtubeCheck.text) + '</div>' +
+            '</div>' +
             '<div class="ow-setting-row">' +
               '<div style="min-width:0;flex:1">' +
                 '<div style="font-size:11.5px;color:#E5E7EB">yt-dlp (YouTube)</div>' +
@@ -2747,7 +2398,7 @@ public static class PlayerChromaCardHtml
             '<div class="ow-telemetry-row">' +
               '<span class="ow-telemetry-left">' +
                 '<span class="ow-dot" style="background:var(--status-ok)"></span>' +
-                '<span data-role="telemetry-text" title="OmniWave + WebView2 + LibVLC (' + ((state.telemetry && state.telemetry.processCount) || 1) + ' проц.)">' + formatTelemetryText() + '</span>' +
+                '<span data-role="telemetry-text" title="' + esc(formatTelemetryDetails()) + '">' + formatTelemetryText() + '</span>' +
               '</span>' +
               '<span style="color:var(--ow-text-muted)">v2.0</span>' +
             '</div>' +
@@ -2757,8 +2408,16 @@ public static class PlayerChromaCardHtml
 
       function formatTelemetryText() {
         const tm = state.telemetry || { ramMb: 0, cpuPercent: 0, gpuPercent: 0, processCount: 1 };
-        const ram = tm.ramMb > 0 ? (Math.round(tm.ramMb) + ' MB') : '—';
+        const ram = tm.ramMb > 0 ? (Math.round(tm.ramMb) + ' МиБ') : '—';
         return 'RAM ' + ram + ' · CPU ' + Number(tm.cpuPercent || 0).toFixed(1) + '% · GPU ' + Number(tm.gpuPercent || 0).toFixed(1) + '%';
+      }
+
+      function formatTelemetryDetails() {
+        const tm = state.telemetry;
+        if (!tm || !tm.ramMb) return 'Ожидание замера памяти OmniWave';
+        const playerRam = Number(tm.playerRamMb || 0);
+        const helperRam = Math.max(0, tm.ramMb - playerRam);
+        return 'Плеер · ' + playerRam + ' МиБ\nДочерние процессы · ' + helperRam + ' МиБ\nВсего процессов · ' + tm.processCount;
       }
 
       function buildActiveTabBodyHTML() {
@@ -2808,7 +2467,6 @@ public static class PlayerChromaCardHtml
                   '<button data-action="prev" class="ow-icon-btn sz-26" title="Предыдущий трек">' + ICONS.prev + '</button>' +
                   '<button data-action="toggle-play" class="ow-play-btn compact" title="Пуск / Пауза [Space]">' + (state.isPlaying ? ICONS.pause : ICONS.play) + '</button>' +
                   '<button data-action="next" class="ow-icon-btn sz-26" title="Следующий трек">' + ICONS.next + '</button>' +
-                  '<button data-action="alice-voice" data-role="mic-btn" class="ow-icon-btn sz-26 ow-mic-btn ' + getVoiceMicMeta().cls + '" style="border-color:transparent;background:transparent" title="' + esc(getVoiceMicMeta().title) + '">' + ICONS.mic + '</button>' +
                   '<button data-action="toggle-edge-dock" data-role="dock-edge-btn" class="ow-icon-btn sz-26 ' + (isDocked ? 'is-active' : '') + '" title="' + (isDocked ? 'Открепить от края экрана' : 'Спрятать за край экрана') + '">' + ICONS.dockEdge + '</button>' +
                   '<button data-action="toggle-mode" class="ow-icon-btn sz-26" title="Развернуть [M]">' + ICONS.expand + '</button>' +
                 '</div>' +
@@ -2919,11 +2577,6 @@ public static class PlayerChromaCardHtml
           const sInp = document.getElementById('ow-search-input');
           if (sInp) sInp.focus();
         }
-        if (state.pendingFocusAliceInput) {
-          state.pendingFocusAliceInput = false;
-          const aInp = document.getElementById('ow-alice-cmd-input');
-          if (aInp) aInp.focus();
-        }
         if (state.pendingFocusNewPlaylist) {
           state.pendingFocusNewPlaylist = false;
           const pInp = document.getElementById('ow-new-pl-input');
@@ -2962,11 +2615,6 @@ public static class PlayerChromaCardHtml
         if (!panel) return;
         panel.innerHTML = buildActiveTabPanelHTML();
         bindTabInputs();
-        if (state.pendingFocusAliceInput) {
-          state.pendingFocusAliceInput = false;
-          const aInp = document.getElementById('ow-alice-cmd-input');
-          if (aInp) aInp.focus();
-        }
       }
 
       function updateTabBadges() {
@@ -3024,22 +2672,6 @@ public static class PlayerChromaCardHtml
         sendToHost('window.setPointerHold', { active: next });
       }
 
-      function sendVoiceSave() {
-        const vd = state.voiceDraft || {};
-        vd.dirty = false;
-        sendToHost('voice.saveSettings', {
-          enabled: vd.enabled !== false,
-          volume: typeof vd.volume === 'number' ? vd.volume : 85,
-          wakeWordEnabled: Boolean(vd.wakeWordEnabled),
-          wakeWords: vd.wakeWords || 'омни, волна',
-          ttsEnabled: vd.ttsEnabled !== false,
-          ttsVoiceName: vd.ttsVoiceName || '',
-          duckMusic: vd.duckMusic !== false,
-          hotkeyEnabled: vd.hotkeyEnabled !== false,
-          inputDeviceIndex: typeof vd.inputDeviceIndex === 'number' ? vd.inputDeviceIndex : -1
-        });
-      }
-
       function updateHeroMetaUI() {
         const tr = state.currentTrack;
         const srcMeta = tr ? getSourceMeta(tr.brandKey) : SOURCES.all;
@@ -3047,16 +2679,17 @@ public static class PlayerChromaCardHtml
         appRoot.querySelectorAll('[data-role="artist"]').forEach(el => { el.textContent = tr ? tr.artist : 'Выберите или найдите трек'; });
         appRoot.querySelectorAll('[data-role="source-badge"]').forEach(el => { el.textContent = tr ? (tr.source || srcMeta.badge) : 'Готов'; });
         appRoot.querySelectorAll('[data-role="source-dot"]').forEach(el => { el.style.background = srcMeta.color; });
-        const heroCov = appRoot.querySelector('[data-role="cover-hero"]');
-        if (heroCov) heroCov.innerHTML = coverMarkup();
-        const cmpCov = appRoot.querySelector('[data-role="cover-compact"]');
-        if (cmpCov) cmpCov.innerHTML = coverMarkup();
         const heroFav = appRoot.querySelector('[data-role="hero-fav-btn"]');
         if (heroFav) {
           const liked = Boolean(tr && tr.isLiked);
           heroFav.innerHTML = liked ? ICONS.heartOn : ICONS.heartOff;
           heroFav.classList.toggle('is-liked', liked);
         }
+      }
+
+      function updateCoverUI() {
+        const cover = appRoot.querySelector('[data-role="cover-hero"], [data-role="cover-compact"]');
+        if (cover) cover.innerHTML = coverMarkup();
       }
 
       function bindTabInputs() {
@@ -3113,43 +2746,19 @@ public static class PlayerChromaCardHtml
           };
         }
 
-        const wakeWordsInp = appRoot.querySelector('[data-voice-field="wakeWords"]');
-        if (wakeWordsInp) {
-          wakeWordsInp.oninput = (e) => {
-            state.voiceDraft.dirty = true;
-            state.voiceDraft.wakeWords = e.target.value;
-          };
-          wakeWordsInp.onkeydown = (e) => {
-            if (e.key === 'Enter') {
-              wakeWordsInp.blur();
-              sendVoiceSave();
+        const proxyInput = appRoot.querySelector('[data-role="media-proxy-input"]');
+        if (proxyInput) {
+          proxyInput.onkeydown = (event) => {
+            if (event.key === 'Enter') {
+              sendToHost('settings.setMediaProxy', { address: proxyInput.value });
             }
           };
         }
 
-        const micSel = appRoot.querySelector('[data-voice-select="device"]');
-        if (micSel) {
-          micSel.onchange = (e) => {
-            state.voiceDraft.inputDeviceIndex = parseInt(e.target.value, 10);
-            sendVoiceSave();
-          };
-        }
-
-        const aliceCmdInp = appRoot.querySelector('[data-role="alice-cmd-input"]');
-        if (aliceCmdInp) {
-          aliceCmdInp.oninput = (e) => {
-            state.aliceInput = e.target.value;
-          };
-          aliceCmdInp.onkeydown = (e) => {
-            if (e.key === 'Enter' && (aliceCmdInp.value || '').trim()) {
-              const phrase = aliceCmdInp.value.trim();
-              state.aliceInput = '';
-              aliceCmdInp.value = '';
-              sendToHost('alice.runCommand', { command: phrase });
-            } else if (e.key === 'Escape') {
-              state.aliceBarOpen = false;
-              refreshWholeTabPanel();
-            }
+        const youtubeRouteInput = appRoot.querySelector('[data-role="youtube-route-input"]');
+        if (youtubeRouteInput) {
+          youtubeRouteInput.onkeydown = (event) => {
+            if (event.key === 'Enter') sendToHost('settings.setYouTubeRoute', { address: youtubeRouteInput.value });
           };
         }
 
@@ -3180,28 +2789,6 @@ public static class PlayerChromaCardHtml
             chromaDebounceTimer = setTimeout(() => {
               sendToHost('window.setChromaIntensity', { intensity: val });
             }, 90);
-          };
-        }
-
-        const voiceVolSlider = appRoot.querySelector('[data-role="voice-vol-slider"]');
-        if (voiceVolSlider) {
-          voiceVolSlider.oninput = (e) => {
-            const val = Number(e.target.value);
-            state.voiceDraft.volume = val;
-            if (state.voice) state.voice.volume = val;
-            const lbl = appRoot.querySelector('[data-role="voice-vol-label"]');
-            if (lbl) lbl.textContent = val + '%';
-            clearTimeout(voiceVolDebounceTimer);
-            voiceVolDebounceTimer = setTimeout(() => {
-              sendToHost('voice.setVolume', { volume: val });
-            }, 60);
-          };
-          voiceVolSlider.onchange = (e) => {
-            clearTimeout(voiceVolDebounceTimer);
-            const val = Number(e.target.value);
-            state.voiceDraft.volume = val;
-            if (state.voice) state.voice.volume = val;
-            sendToHost('voice.setVolume', { volume: val });
           };
         }
 
@@ -3556,22 +3143,6 @@ public static class PlayerChromaCardHtml
           const sw = e.target.closest('[data-setting-toggle]');
           if (sw) {
             const key = sw.getAttribute('data-setting-toggle');
-            if (key === 'voiceAssistantEnabled' || key === 'voiceWakeWordEnabled' || key === 'voiceTtsEnabled' || key === 'voiceDuckMusic' || key === 'voiceHotkeyEnabled') {
-              const draftProp = key === 'voiceAssistantEnabled' ? 'enabled'
-                : (key === 'voiceWakeWordEnabled' ? 'wakeWordEnabled'
-                : (key === 'voiceTtsEnabled' ? 'ttsEnabled'
-                : (key === 'voiceDuckMusic' ? 'duckMusic' : 'hotkeyEnabled')));
-              const nextVal = !Boolean(state.voiceDraft[draftProp]);
-              state.voiceDraft[draftProp] = nextVal;
-              if (key === 'voiceAssistantEnabled' && state.voice) state.voice.enabled = nextVal;
-              sw.setAttribute('aria-checked', nextVal ? 'true' : 'false');
-              sendVoiceSave();
-              if (key === 'voiceAssistantEnabled') {
-                refreshTabBodyOnly();
-              }
-              return;
-            }
-
             const nextVal = !state.windowSettings[key];
             state.windowSettings[key] = nextVal;
             sw.setAttribute('aria-checked', nextVal ? 'true' : 'false');
@@ -3611,20 +3182,6 @@ public static class PlayerChromaCardHtml
               chip.classList.toggle('is-active', Number(chip.getAttribute('data-window-scale')) === scVal);
             });
             sendToHost('window.setScale', { scale: scVal });
-            return;
-          }
-
-          const ttsVoiceBtn = e.target.closest('[data-tts-voice]');
-          if (ttsVoiceBtn) {
-            state.voiceDraft.ttsVoiceName = ttsVoiceBtn.getAttribute('data-tts-voice') || 'supertonic:F1';
-            sendVoiceSave();
-            return;
-          }
-
-          const presetBtn = e.target.closest('[data-voice-preset]');
-          if (presetBtn) {
-            const cmd = presetBtn.getAttribute('data-voice-preset') || '';
-            if (cmd) sendToHost('alice.runCommand', { command: cmd });
             return;
           }
 
@@ -3756,58 +3313,23 @@ public static class PlayerChromaCardHtml
               }
               break;
             case 'dl-pick': sendToHost('settings.pickDownloadFolder'); break;
+            case 'import-audio': sendToHost('playlists.importAudio'); break;
+            case 'save-media-proxy':
+              sendToHost('settings.setMediaProxy', { address: appRoot.querySelector('[data-role="media-proxy-input"]')?.value || '' });
+              break;
+            case 'save-youtube-route':
+              sendToHost('settings.setYouTubeRoute', { address: appRoot.querySelector('[data-role="youtube-route-input"]')?.value || '' });
+              break;
+            case 'use-local-warp': {
+              const input = appRoot.querySelector('[data-role="youtube-route-input"]');
+              if (input) input.value = 'socks5://127.0.0.1:40000';
+              break;
+            }
+            case 'check-youtube-route': sendToHost('settings.checkYouTubeRoute'); break;
             case 'dl-open': sendToHost('settings.openDownloadFolder'); break;
             case 'check-ytdlp': sendToHost('system.checkYtDlp'); break;
             case 'check-update': sendToHost('system.checkUpdate'); break;
             case 'install-update': sendToHost('system.installUpdate'); break;
-            case 'alice-voice':
-              sendToHost('voice.toggle');
-              break;
-            case 'voice-cancel':
-              sendToHost('voice.cancel');
-              break;
-            case 'voice-install-hybrid':
-              sendToHost('voice.installModels', { mode: 'hybrid' });
-              break;
-            case 'voice-install-vosk':
-              sendToHost('voice.installModels', { mode: 'vosk' });
-              break;
-            case 'voice-install-gigaam':
-              sendToHost('voice.installModels', { mode: 'gigaam' });
-              break;
-            case 'voice-install-tts':
-              sendToHost('voice.installModels', { mode: 'tts' });
-              break;
-            case 'voice-cancel-install':
-              sendToHost('voice.cancelInstall');
-              break;
-            case 'voice-delete-models':
-              sendToHost('voice.deleteModels');
-              break;
-            case 'voice-save':
-              sendVoiceSave();
-              break;
-            case 'voice-test-tts':
-              sendToHost('voice.testTts');
-              break;
-            case 'toggle-alice-bar':
-              state.aliceBarOpen = !state.aliceBarOpen;
-              state.pendingFocusAliceInput = state.aliceBarOpen;
-              refreshWholeTabPanel();
-              break;
-            case 'close-alice-bar':
-              state.aliceBarOpen = false;
-              refreshWholeTabPanel();
-              break;
-            case 'alice-run':
-              if ((state.aliceInput || '').trim()) {
-                const phrase = state.aliceInput.trim();
-                state.aliceInput = '';
-                const cmdEl = document.getElementById('ow-alice-cmd-input');
-                if (cmdEl) cmdEl.value = '';
-                sendToHost('alice.runCommand', { command: phrase });
-              }
-              break;
           }
         };
 
@@ -3941,12 +3463,11 @@ public static class PlayerChromaCardHtml
         }
 
         appRoot.addEventListener('dragstart', (e) => {
-          if (e.target.closest('button, input, .ow-var-chip')) {
+          const row = e.target.closest('[data-drag-kind]');
+          if (!row || e.target.closest('img, button, input, .ow-var-chip')) {
             e.preventDefault();
             return;
           }
-          const row = e.target.closest('[data-drag-kind]');
-          if (!row) return;
           dragState = {
             el: row,
             kind: row.getAttribute('data-drag-kind'),
@@ -3958,7 +3479,8 @@ public static class PlayerChromaCardHtml
           row.classList.add('is-dragging');
           if (e.dataTransfer) {
             e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', dragState.key || String(dragState.index));
+            e.dataTransfer.clearData();
+            e.dataTransfer.setData('application/x-omniwave-reorder', '1');
           }
         });
 
@@ -4116,13 +3638,6 @@ public static class PlayerChromaCardHtml
         if (msg.windowSettings) state.windowSettings = Object.assign({}, state.windowSettings, msg.windowSettings);
         if (msg.telemetry) state.telemetry = msg.telemetry;
         if (msg.eq) state.eq = msg.eq;
-        if (msg.alice && typeof msg.alice === 'object') {
-          state.alice = Object.assign({}, state.alice, msg.alice);
-        }
-        if (msg.voice && typeof msg.voice === 'object') {
-          state.voice = Object.assign({}, state.voice, msg.voice);
-          syncVoiceDraftFromServer(isInit);
-        }
         if (isInit || 'yandexConnected' in msg) {
           state.accounts = {
             yandexConnected: Boolean(msg.yandexConnected),
@@ -4227,12 +3742,21 @@ public static class PlayerChromaCardHtml
               case 'trackChanged':
                 state.currentTrack = msg.track || null;
                 state.coverDataUrl = msg.coverDataUrl || null;
-                state.totalMs = (state.currentTrack && state.currentTrack.durationMs) || state.totalMs;
+                state.currentMs = 0;
+                state.totalMs = state.currentTrack?.durationMs || 0;
                 ChromaEngine.updateForTrack(state.currentTrack, state.coverDataUrl);
                 updateHeroMetaUI();
+                updateCoverUI();
                 updateTimeUI();
                 if (!state.compact && (state.activeTab === 'search' || state.activeTab === 'queue' || state.activeTab === 'favorites')) {
                   refreshTabBodyOnly();
+                }
+                break;
+              case 'trackCover':
+                if (state.currentTrack?.uniqueKey === msg.trackKey) {
+                  state.coverDataUrl = msg.coverDataUrl;
+                  ChromaEngine.updateForTrack(state.currentTrack, state.coverDataUrl);
+                  updateCoverUI();
                 }
                 break;
               case 'position':
@@ -4335,6 +3859,17 @@ public static class PlayerChromaCardHtml
                   }
                 }
                 break;
+              case 'youtubeCheck': {
+                state.youtubeCheck = { text: msg.text || '', ok: Boolean(msg.ok), busy: Boolean(msg.busy) };
+                const status = appRoot.querySelector('[data-role="youtube-check-status"]');
+                if (status) {
+                  status.textContent = state.youtubeCheck.text;
+                  status.classList.toggle('is-ok', state.youtubeCheck.ok);
+                }
+                const check = appRoot.querySelector('[data-action="check-youtube-route"]');
+                if (check) check.disabled = state.youtubeCheck.busy;
+                break;
+              }
               case 'ytDlpStatus':
                 state.ytDlp = Object.assign({}, state.ytDlp, msg);
                 if (!state.compact && state.activeTab === 'settings') {
@@ -4470,122 +4005,16 @@ public static class PlayerChromaCardHtml
                 const tEl = appRoot.querySelector('[data-role="telemetry-text"]');
                 if (tEl) {
                   tEl.textContent = formatTelemetryText();
-                  tEl.title = 'OmniWave + WebView2 + LibVLC (' + (msg.processCount || 1) + ' проц.)';
+                  tEl.title = formatTelemetryDetails();
                 }
                 break;
-              case 'aliceState':
-                state.alice = Object.assign({}, state.alice, msg);
-                appRoot.querySelectorAll('[data-role="mic-btn"]').forEach(btn => {
-                  btn.classList.toggle('is-listening', Boolean(state.alice.listening));
-                });
-                if (!state.compact && state.activeTab === 'settings' && !isTypingInSettings()) {
-                  refreshTabBodyOnly();
-                }
-                break;
-              case 'aliceVoiceState':
-                state.alice.listening = Boolean(msg.listening);
-                {
-                  const mic = getVoiceMicMeta();
-                  appRoot.querySelectorAll('[data-role="mic-btn"]').forEach(btn => {
-                    btn.classList.toggle('is-listening', mic.active);
-                    btn.classList.toggle('is-wake', mic.wake);
-                    btn.classList.toggle('is-disabled', Boolean(mic.disabled));
-                    btn.title = mic.title;
-                  });
-                }
-                if (msg.focusInput && !(!state.compact && state.activeTab === 'settings')) {
-                  state.activeTab = 'search';
-                  state.aliceBarOpen = true;
-                  state.pendingFocusAliceInput = true;
-                  sendToHost('ui.tabChanged', { tab: 'search' });
-                  appRoot.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('is-active', b.getAttribute('data-tab') === 'search'));
-                  if (state.compact) {
-                    renderApp();
-                  } else {
-                    refreshWholeTabPanel();
-                  }
-                }
-                break;
-              case 'voiceState':
-                {
-                  const prevSt = state.voice ? state.voice.state : '';
-                  const prevBusy = Boolean(state.voice && state.voice.downloadBusy);
-                  const prevStrip = prevSt === 'commandListening' || prevSt === 'processing' || prevSt === 'speaking';
-                  state.voice = Object.assign({}, state.voice, msg);
-                  syncVoiceDraftFromServer(false);
-                  const nextSt = state.voice.state || '';
-                  const nextBusy = Boolean(state.voice.downloadBusy);
-                  const nextStrip = nextSt === 'commandListening' || nextSt === 'processing' || nextSt === 'speaking';
-                  const mic = getVoiceMicMeta();
-                  appRoot.querySelectorAll('[data-role="mic-btn"]').forEach(btn => {
-                    btn.classList.toggle('is-listening', mic.active);
-                    btn.classList.toggle('is-wake', mic.wake);
-                    btn.classList.toggle('is-disabled', Boolean(mic.disabled));
-                    btn.title = mic.title;
-                  });
-                  if (!state.compact) {
-                    if (state.activeTab === 'search') {
-                      if (prevStrip !== nextStrip) {
-                        refreshWholeTabPanel();
-                      } else if (nextStrip) {
-                        const vt = appRoot.querySelector('[data-role="voice-live-text"]');
-                        if (vt) vt.textContent = state.voice.liveTranscript || state.voice.statusText || 'Слушаю...';
-                      }
-                    } else if (state.activeTab === 'settings') {
-                      if (prevBusy && nextBusy) {
-                        const dSt = appRoot.querySelector('[data-role="voice-dl-stage"]');
-                        const dPct = appRoot.querySelector('[data-role="voice-dl-pct"]');
-                        const dFill = appRoot.querySelector('[data-role="voice-dl-fill"]');
-                        if (dSt) dSt.textContent = state.voice.downloadStage || 'Загрузка...';
-                        if (dPct) dPct.textContent = (state.voice.downloadPercent || 0) + '%';
-                        if (dFill) dFill.style.width = Math.max(0, Math.min(100, state.voice.downloadPercent || 0)) + '%';
-                      } else if (prevStrip && nextStrip) {
-                        const vt = appRoot.querySelector('[data-role="voice-live-text"]');
-                        if (vt) vt.textContent = state.voice.liveTranscript || state.voice.statusText || 'Слушаю...';
-                      } else if (!isTypingInSettings()) {
-                        refreshTabBodyOnly();
-                      }
-                    }
-                  }
-                }
-                break;
-              case 'voiceLevel':
-                if (state.voice) {
-                  state.voice.audioLevel = Number(msg.audioLevel || 0);
-                  if (typeof msg.liveTranscript === 'string' && msg.liveTranscript)
-                    state.voice.liveTranscript = msg.liveTranscript;
-                }
-                {
-                  const lvl = Math.max(0.2, Math.min(1, Number(msg.audioLevel || 0)));
-                  const mults = [0.65, 1.0, 0.82, 0.95, 0.6];
-                  const bars = appRoot.querySelector('[data-role="voice-bars"]');
-                  if (bars && bars.children) {
-                    for (let i = 0; i < bars.children.length && i < mults.length; i++) {
-                      const s = Math.max(0.22, Math.min(1.0, lvl * mults[i])).toFixed(2);
-                      bars.children[i].style.transform = 'scaleY(' + s + ')';
-                    }
-                  }
-                  const vt = appRoot.querySelector('[data-role="voice-live-text"]');
-                  if (vt && msg.liveTranscript)
-                    vt.textContent = msg.liveTranscript;
-                }
-                break;
-              case 'aliceReply':
-                if (msg.query !== undefined) state.alice.lastQuery = msg.query || '';
-                if (msg.reply !== undefined) state.alice.lastReply = msg.reply || '';
-                {
-                  const bRep = appRoot.querySelector('[data-role="alice-bar-reply"]');
-                  if (bRep) {
-                    bRep.textContent = state.alice.lastReply || '';
-                    bRep.style.display = state.alice.lastReply ? 'block' : 'none';
-                  }
-                  const sRep = appRoot.querySelector('[data-role="alice-reply"]');
-                  if (sRep) {
-                    sRep.textContent = state.alice.lastReply || '';
-                    sRep.className = 'ow-status-line ' + (msg.ok === false ? 'is-err' : 'is-ok');
-                    sRep.style.display = state.alice.lastReply ? 'block' : 'none';
-                  }
-                }
+              case 'audioImported':
+                state.activeTab = 'favorites';
+                state.favSubTab = 'playlists';
+                state.openedPlaylistId = msg.playlistId;
+                sendToHost('ui.tabChanged', { tab: 'favorites' });
+                renderApp();
+                showToast(msg.message);
                 break;
               case 'status':
                 showToast(msg.message);

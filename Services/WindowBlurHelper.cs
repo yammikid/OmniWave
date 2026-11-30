@@ -70,18 +70,6 @@ public static class WindowBlurHelper
     }
 
     /// <summary>
-    /// Сбрасывает неиспользуемые физические страницы памяти процесса при уходе в трей.
-    /// </summary>
-    public static void TrimWorkingSet()
-    {
-        try
-        {
-            _ = SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
-        }
-        catch { }
-    }
-
-    /// <summary>
     /// Возвращает true на Windows 11 (Build 22000+), где DWM нативно скругляет углы (8px DIP).
     /// </summary>
     public static bool IsWindows11OrLater => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
@@ -463,10 +451,4 @@ public static class WindowBlurHelper
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 }

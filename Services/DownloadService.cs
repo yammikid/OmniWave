@@ -18,6 +18,8 @@ public class DownloadService : IDisposable
 
     private readonly Dictionary<string, IMusicProvider> _providers;
     private readonly SettingsService _settings;
+    private readonly MediaNetworkRoute _mediaNetworkRoute;
+    private readonly MediaNetworkRoute _youtubeNetworkRoute;
     private readonly HttpClient _http;
     private readonly string _indexPath;
     private readonly object _lock = new();
@@ -26,10 +28,13 @@ public class DownloadService : IDisposable
 
     public event Action<TrackItem>? DownloadCompleted;
 
-    public DownloadService(IEnumerable<IMusicProvider> providers, SettingsService settings)
+    public DownloadService(IEnumerable<IMusicProvider> providers, SettingsService settings,
+        MediaNetworkRoute mediaNetworkRoute, MediaNetworkRoute youtubeNetworkRoute)
     {
         _providers = providers.ToDictionary(p => p.BrandKey, StringComparer.OrdinalIgnoreCase);
         _settings = settings;
+        _mediaNetworkRoute = mediaNetworkRoute;
+        _youtubeNetworkRoute = youtubeNetworkRoute;
 
         _http = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
@@ -56,6 +61,12 @@ public class DownloadService : IDisposable
     public string? TryGetLocalFile(TrackItem? track)
     {
         if (track == null) return null;
+
+        if (track.ImportedFilePath is { } importedPath)
+        {
+            track.IsDownloaded = File.Exists(importedPath);
+            return track.IsDownloaded ? importedPath : null;
+        }
 
         if (!string.IsNullOrWhiteSpace(track.LocalFilePath) && File.Exists(track.LocalFilePath))
         {
@@ -128,7 +139,9 @@ public class DownloadService : IDisposable
             if (!_providers.TryGetValue(track.BrandKey, out var provider))
                 return null;
 
-            var streamUrl = await provider.ResolveStreamUrlAsync(track, ct);
+            var streamUrl = provider is SoundCloudFastProvider sc
+                ? await sc.ResolveDownloadUrlAsync(track, ct)
+                : await provider.ResolveStreamUrlAsync(track, ct);
             if (string.IsNullOrWhiteSpace(streamUrl) &&
                 string.Equals(track.BrandKey, "youtube", StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrWhiteSpace(track.Title) &&
@@ -146,7 +159,9 @@ public class DownloadService : IDisposable
                             var candidates = await fb.SearchAsync(query, 6, ct);
                             var best = TrackMatcher.PickBestMatch(track, candidates);
                             if (best == null) continue;
-                            var fbStream = await fb.ResolveStreamUrlAsync(best, ct);
+                            var fbStream = fb is SoundCloudFastProvider soundCloud
+                                ? await soundCloud.ResolveDownloadUrlAsync(best, ct)
+                                : await fb.ResolveStreamUrlAsync(best, ct);
                             if (!string.IsNullOrWhiteSpace(fbStream))
                             {
                                 streamUrl = fbStream;
@@ -166,7 +181,8 @@ public class DownloadService : IDisposable
             var baseName = BuildSafeFileName(track);
 
             string? savedPath;
-            bool isHls = IsHlsUrl(streamUrl);
+            var streamOptions = MediaStreamRelayService.GetStreamOptions(streamUrl);
+            bool isHls = streamOptions?.IsHls == true || IsHlsUrl(streamUrl);
             bool isLive = IsLiveStream(track, streamUrl);
             TimeSpan? liveCap = isLive ? (maxRecordDuration ?? DefaultLiveRecordDuration) : maxRecordDuration;
 
@@ -185,13 +201,14 @@ public class DownloadService : IDisposable
             }
             else if (isHls)
             {
-                savedPath = await DownloadViaYtDlpAsync(streamUrl, folder, baseName, track, liveCap, ct);
+                savedPath = await DownloadViaYtDlpAsync(streamUrl, folder, baseName, track, liveCap, ct, streamOptions?.Route);
             }
             else
             {
                 try
                 {
-                    (savedPath, tempPartPath) = await DownloadDirectHttpAsync(streamUrl, folder, baseName, track, liveCap, ct);
+                    tempPartPath = Path.Combine(folder, $"{baseName}.{Guid.NewGuid():N}.part");
+                    savedPath = await DownloadDirectHttpAsync(streamUrl, folder, baseName, tempPartPath, track, liveCap, streamOptions, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -209,7 +226,8 @@ public class DownloadService : IDisposable
                         !string.IsNullOrWhiteSpace(track.PageUrl) &&
                         track.PageUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                     {
-                        savedPath = await DownloadViaYtDlpAsync(track.PageUrl, folder, baseName, track, liveCap, ct);
+                        var route = track.BrandKey == "youtube" ? _youtubeNetworkRoute : _mediaNetworkRoute;
+                        savedPath = await DownloadViaYtDlpAsync(track.PageUrl, folder, baseName, track, liveCap, ct, route);
                     }
                     else
                     {
@@ -253,28 +271,26 @@ public class DownloadService : IDisposable
         return null;
     }
 
-    private async Task<(string? SavedPath, string TempPartPath)> DownloadDirectHttpAsync(
+    private async Task<string> DownloadDirectHttpAsync(
         string streamUrl,
         string folder,
         string baseName,
+        string partPath,
         TrackItem track,
         TimeSpan? maxDuration,
+        MediaStreamRelayService.StreamOptions? streamOptions,
         CancellationToken ct)
     {
-        var partPath = Path.Combine(folder, $"{baseName}.{Guid.NewGuid():N}.part");
         using var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
-        if (MediaStreamRelayService.TryGetStreamHeaders(streamUrl, out var regUa, out var regRef))
+        if (streamOptions != null)
         {
-            if (!string.IsNullOrWhiteSpace(regUa))
-            {
-                req.Headers.UserAgent.Clear();
-                req.Headers.TryAddWithoutValidation("User-Agent", regUa);
-            }
-            if (!string.IsNullOrWhiteSpace(regRef))
-                req.Headers.TryAddWithoutValidation("Referer", regRef);
+            await streamOptions.Route.EnsureReadyAsync(ct);
+            req.Headers.TryAddWithoutValidation("User-Agent", streamOptions.UserAgent);
+            req.Headers.TryAddWithoutValidation("Referer", streamOptions.Referer);
         }
 
-        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        var client = streamOptions?.Route.StreamClient ?? _http;
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
 
         var ext = ResolveExtension(streamUrl, resp.Content.Headers.ContentType?.MediaType);
@@ -325,7 +341,7 @@ public class DownloadService : IDisposable
         if (File.Exists(targetPath))
             File.Delete(targetPath);
         File.Move(partPath, targetPath);
-        return (targetPath, partPath);
+        return targetPath;
     }
 
     private async Task<string?> DownloadViaYtDlpAsync(
@@ -334,25 +350,17 @@ public class DownloadService : IDisposable
         string baseName,
         TrackItem track,
         TimeSpan? maxDuration,
-        CancellationToken ct)
+        CancellationToken ct,
+        MediaNetworkRoute? route)
     {
+        if (route != null) await route.EnsureReadyAsync(ct);
         var uniqueBase = $"{baseName}_{Math.Abs(track.UniqueKey.GetHashCode()):X}";
         var outTemplate = Path.Combine(folder, $"{uniqueBase}.%(ext)s");
-        var cookiesArg = YtDlpMusicProvider.GetYouTubeCookiesArgument(streamUrl);
-        var args = $"{cookiesArg}--newline -f \"bestaudio/best\" --no-playlist --no-warnings -o \"{outTemplate}\" \"{streamUrl}\"";
         var ytDlpExe = await YtDlpMusicProvider.EnsureYtDlpExecutableAsync(ct);
-
-        var psi = new ProcessStartInfo
-        {
-            FileName = ytDlpExe,
-            Arguments = args,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+        ct.ThrowIfCancellationRequested();
+        var psi = YtDlpMusicProvider.BuildStartInfo(ytDlpExe,
+            ["--newline", "-f", "bestaudio/best", "--no-playlist", "--no-warnings", "-o", outTemplate],
+            streamUrl, route);
 
         using var proc = Process.Start(psi);
         if (proc == null) return null;

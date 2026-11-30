@@ -18,6 +18,8 @@ public partial class App : Application
     private SpotifyMusicProvider _spotify = null!;
     private List<IMusicProvider> _providers = new();
     private DownloadService _downloads = null!;
+    private MediaNetworkRoute? _mediaNetworkRoute;
+    private MediaNetworkRoute? _youtubeNetworkRoute;
     private AudioPlayerService _audioPlayer = null!;
     private MediaControllerService _controller = null!;
     private GlobalHotkeyService? _hotkeys;
@@ -49,8 +51,12 @@ public partial class App : Application
         _settings = new SettingsService();
         _library = new LibraryService();
 
-        var soundCloud = new SoundCloudFastProvider();
-        var youTube = new YouTubeFastProvider();
+        _mediaNetworkRoute = new MediaNetworkRoute(_settings.Current.MediaProxyAddress);
+        _youtubeNetworkRoute = _settings.Current.YouTubeRouteAddress == null
+            ? _mediaNetworkRoute
+            : new MediaNetworkRoute(_settings.Current.YouTubeRouteAddress);
+        var soundCloud = new SoundCloudFastProvider(_mediaNetworkRoute);
+        var youTube = new YouTubeFastProvider(_youtubeNetworkRoute);
         var audius = new AudiusProvider();
         var bandcamp = new BandcampProvider();
         var openCatalog = new OpenCatalogProvider();
@@ -76,7 +82,7 @@ public partial class App : Application
             _spotify
         };
 
-        _downloads = new DownloadService(_providers, _settings);
+        _downloads = new DownloadService(_providers, _settings, _mediaNetworkRoute, _youtubeNetworkRoute);
         _audioPlayer = new AudioPlayerService(_providers, _downloads);
         _audioPlayer.SetWaveReplenishProvider(lastId => _yandex.FetchMyWaveTracksAsync(lastId));
         _audioPlayer.SetVkMixReplenishProvider(() => _vk.FetchVkMixTracksAsync());
@@ -95,6 +101,7 @@ public partial class App : Application
             _yandex,
             _vk,
             _spotify,
+            _youtubeNetworkRoute,
             OpenSettingsTab,
             OpenAccountsWindow,
             SyncExternalAccountsAsync,
@@ -110,8 +117,6 @@ public partial class App : Application
         _hotkeys = new GlobalHotkeyService(() => _controller.IsLocalActive || _audioPlayer.CurrentTrack != null);
         _hotkeys.HotkeyTriggered += OnGlobalHotkeyTriggered;
         _hotkeys.Attach(_playerWindow);
-        _hotkeys.SetVoiceHotkeyEnabled(_settings.Current.VoiceAssistantEnabled && _settings.Current.VoiceHotkeyEnabled);
-        _settings.SettingsChanged += s => _ = Dispatcher.BeginInvoke(() => _hotkeys?.SetVoiceHotkeyEnabled(s.VoiceAssistantEnabled && s.VoiceHotkeyEnabled));
 
         _trayIcon = new TrayIconService(_playerWindow, BuildTrayContextMenu(), ToggleMainWindowVisibility);
         SyncTrayChecks();
@@ -127,9 +132,6 @@ public partial class App : Application
         {
             _playerWindow.HideToTray();
         }
-
-        if (_yandex.IsAuthenticated || _vk.IsAuthenticated || _spotify.IsAuthenticated)
-            _ = Task.Run(SyncExternalAccountsAsync);
 
         if (!_startupUpdateChecked)
         {
@@ -291,7 +293,7 @@ public partial class App : Application
         try
         {
             await Task.Delay(1500);
-            var res = await AppUpdateService.CheckForUpdateAsync();
+            var res = await Task.Run(() => AppUpdateService.CheckForUpdateAsync());
             if (res.CheckedOk && res.IsUpdateAvailable && !_isShuttingDown)
             {
                 _ = Dispatcher.BeginInvoke(() =>
@@ -346,10 +348,6 @@ public partial class App : Application
             case HotkeyAction.VolumeDown:
                 _controller.AdjustVolumeStep(-1);
                 break;
-
-            case HotkeyAction.VoiceAssistant:
-                _playerWindow?.TriggerVoiceAssistantFromHotkey();
-                break;
         }
     }
 
@@ -383,7 +381,7 @@ public partial class App : Application
             _singleInstanceMutex = null;
         }
 
-        // 2. Тяжёлый нативный teardown (Relay -> Mic/Vosk/GigaAM -> LibVLC -> Providers) в фоне с таймаутом 900 мс
+        // 2. Тяжёлый нативный teardown (Relay -> LibVLC -> Providers) в фоне с таймаутом 900 мс
         var cleanupTask = Task.Run(DisposeBackgroundServices);
         _ = Task.Run(async () =>
         {
@@ -413,6 +411,11 @@ public partial class App : Application
                 try { d.Dispose(); } catch { }
             }
         }
+        if (!ReferenceEquals(_youtubeNetworkRoute, _mediaNetworkRoute))
+        {
+            try { _youtubeNetworkRoute?.Dispose(); } catch { }
+        }
+        try { _mediaNetworkRoute?.Dispose(); } catch { }
         try { _syncLock.Dispose(); } catch { }
     }
 

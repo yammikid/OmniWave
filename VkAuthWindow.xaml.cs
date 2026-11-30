@@ -35,6 +35,7 @@ public partial class VkAuthWindow : Window
 
     private readonly BrowserAuthMode _mode;
     private readonly bool _clearSession;
+    private readonly string? _proxyAddress;
     private bool _isFinished;
     private bool _isCapturingSession;
     private bool _redirectedVkAfterOAuth;
@@ -47,11 +48,13 @@ public partial class VkAuthWindow : Window
     public long ResultUserId { get; private set; }
     public string? ResultUserName { get; private set; }
 
-    public VkAuthWindow(BrowserAuthMode mode = BrowserAuthMode.Vk, bool clearSession = false)
+    public VkAuthWindow(BrowserAuthMode mode = BrowserAuthMode.Vk, bool clearSession = false, string? proxyAddress = null)
     {
         InitializeComponent();
         _mode = mode;
         _clearSession = clearSession;
+        if (mode == BrowserAuthMode.YouTube && MediaNetworkRoute.TryNormalizeProxyAddress(proxyAddress, out var normalized))
+            _proxyAddress = normalized;
 
         ApplyHeaderAppearance();
 
@@ -101,10 +104,11 @@ public partial class VkAuthWindow : Window
         Window? owner,
         BrowserAuthMode mode,
         bool clearSession = false,
-        Action<VkAuthWindow>? onCreated = null)
+        Action<VkAuthWindow>? onCreated = null,
+        string? proxyAddress = null)
     {
         var tcs = new TaskCompletionSource<BrowserAuthResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var win = new VkAuthWindow(mode, clearSession);
+        var win = new VkAuthWindow(mode, clearSession, proxyAddress);
         if (owner != null && owner.IsVisible)
             win.Owner = owner;
 
@@ -185,10 +189,10 @@ public partial class VkAuthWindow : Window
                 }
             };
 
-            // Общий профиль без AdditionalBrowserArguments во избежание 0x8007139F
             AuthWebView.CreationProperties = new CoreWebView2CreationProperties
             {
-                UserDataFolder = userDataFolder
+                UserDataFolder = userDataFolder,
+                AdditionalBrowserArguments = _proxyAddress != null ? $"--proxy-server=\"{_proxyAddress}\"" : null
             };
 
             await AuthWebView.EnsureCoreWebView2Async();
